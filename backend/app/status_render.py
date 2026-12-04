@@ -108,15 +108,64 @@ def _head_size(t: str) -> int:
     return 104 if n <= 28 else 88 if n <= 48 else 72 if n <= 80 else 60
 
 
+FITS = ("contain", "cover")
+
+
+def _num(v: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    return min(hi, max(lo, x)) if x == x else default     # NaN -> default
+
+
+def auto_fit(w: Any, h: Any) -> str:
+    """`cover` only when filling the screen keeps most of the picture (a tall phone photo); a wide or square picture (or one that would have to be stretched
+    to several times its size to fill a tall screen) is shown whole. Unknown size: cover, as it always was."""
+    try:
+        w, h = float(w), float(h)
+    except (TypeError, ValueError):
+        return "cover"
+    if w <= 0 or h <= 0:
+        return "cover"
+    contain, cover = min(W / w, H / h), max(W / w, H / h)
+    return "cover" if contain / cover >= 0.6 else "contain"
+
+
+def frame_of(o: dict[str, Any], plain: bool) -> tuple[str, float, float, float]:
+    """How the owner's picture sits in the story: (fit, zoom, px, py). fit = contain (the whole picture) or cover (fills the screen, edges may be cut);
+    left empty it is `contain` for "picture only", and for text on a picture `cover` only when that keeps most of the picture (see auto_fit).
+    zoom 0.3..4 (1 = as fitted), px / py = move in % of the story (-100..100)."""
+    fit = o.get("fit") if o.get("fit") in FITS else ("contain" if plain else auto_fit(o.get("bg_w"), o.get("bg_h")))
+    zoom = _num(o.get("zoom"), 100, 30, 400) / 100
+    return str(fit), zoom, _num(o.get("px"), 0, -100, 100), _num(o.get("py"), 0, -100, 100)
+
+
+def photo_layer(o: dict[str, Any], plain: bool) -> str:
+    """The picture part of a card: a blurred, darkened copy behind (only when the picture may not cover the whole story) and the picture itself, framed."""
+    url = o["bg"]
+    fit, zoom, px, py = frame_of(o, plain)
+    moved = abs(zoom - 1) > 1e-6 or px != 0 or py != 0
+    gaps = fit == "contain" or zoom < 1 or px != 0 or py != 0      # a filled, centred, not-smaller picture always covers the story
+    back = (f'<defs><filter id="blur" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="38"/></filter></defs>'
+            f'<image href="{url}" x="0" y="0" width="{W}" height="{H}" preserveAspectRatio="xMidYMid slice" filter="url(#blur)"/>'
+            f'<rect width="{W}" height="{H}" fill="#000" opacity="0.32"/>') if gaps else ""
+    img = f'<image href="{url}" x="0" y="0" width="{W}" height="{H}" preserveAspectRatio="xMidYMid {"meet" if fit == "contain" else "slice"}"/>'
+    if moved:   # scale about the middle of the story, then move: the same maths the screen uses for its live frame
+        img = f'<g transform="translate({W / 2 + px / 100 * W:.1f} {H / 2 + py / 100 * H:.1f}) scale({zoom:.4f}) translate({-W / 2:.0f} {-H / 2:.0f})">{img}</g>'
+    return back + img
+
+
 def card_svg(o: dict[str, Any]) -> str:
-    """SVG markup (1080x1920). Keys: template, headline, sub, badge, cta, hint, footer, accent, dark, ink, logo (data URL),
-    bg (data URL), overlay (0-85), pos (top|center|bottom), plain (picture only)."""
+    """SVG markup (1080x1920). Keys: template, headline, sub, badge, cta, hint, footer, accent, dark, ink, logo (data URL), brand (the company name, drawn only when there is no logo),
+    bg (data URL), overlay (0-85), pos (top|center|bottom), plain (picture only), fit (contain|cover), zoom (30-400 %), px / py (move, -100..100 %)."""
     accent, dark = _hex(o.get("accent"), "#004ECB"), _hex(o.get("dark"), "#0b1b3a")
     tpl = o.get("template") if o.get("template") in TEMPLATES else "gradient"
     photo = bool(o.get("bg"))
     if photo and o.get("plain"):
-        return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">'
-                f'<image href="{o["bg"]}" x="0" y="0" width="{W}" height="{H}" preserveAspectRatio="xMidYMid slice"/></svg>')
+        # the owner's own picture, whole and uncropped by default (a landscape photo must not lose its sides): fitted inside the 9:16 story on top of a
+        # blurred, darkened copy of itself. A picture that is already 9:16 simply covers the story. fit / zoom / px / py change that framing.
+        return f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">{photo_layer(o, True)}</svg>'
 
     # the colour behind the text decides the text colour (an explicit `ink` wins)
     if photo:
@@ -152,8 +201,7 @@ def card_svg(o: dict[str, Any]) -> str:
         except (TypeError, ValueError):
             ov = 48.0
         op = min(0.85, max(0.0, ov / 100))
-        bg = (f'<image href="{o["bg"]}" x="0" y="0" width="{W}" height="{H}" preserveAspectRatio="xMidYMid slice"/>'
-              f'<rect width="{W}" height="{H}" fill="#000" opacity="{op}"/>')
+        bg = photo_layer(o, False) + f'<rect width="{W}" height="{H}" fill="#000" opacity="{op}"/>'
     elif tpl == "minimal":
         bg = (f'<rect width="{W}" height="{H}" fill="#f4f7fc"/><rect x="0" y="0" width="{W}" height="26" fill="{accent}"/>'
               f'<rect x="0" y="{H - 26}" width="{W}" height="26" fill="{accent}"/>')
@@ -181,6 +229,12 @@ def card_svg(o: dict[str, Any]) -> str:
     parts = [bg]
     if o.get("logo"):
         parts.append(f'<image href="{o["logo"]}" x="{W / 2 - 110}" y="{150 if tpl == "split" else 140}" width="220" height="130" preserveAspectRatio="xMidYMid meet"/>')
+    elif o.get("brand"):
+        # no logo, but the owner wants the company on the post: its NAME, big and clear, where the logo would be (used by the closing card of the story video)
+        name = str(o["brand"]).strip()[:40]
+        size = max(40, min(84, int(900 // (max(4, len(name)) * 0.62))))
+        parts.append(f'<text x="{W / 2}" y="{200 if tpl != "split" else 210}" font-size="{size}" font-weight="800" fill="{ink}" text-anchor="middle" font-family="DejaVu Sans, sans-serif">{esc(name)}</text>'
+                     f'<rect x="{W / 2 - 70}" y="236" width="140" height="8" rx="4" fill="{ink}" opacity="0.55"/>')
     raw = str(o.get("badge") or "")[:14].strip()
     if raw:
         words = raw.split()

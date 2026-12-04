@@ -12,11 +12,11 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from .. import outreach as og
+from .. import chatai, chatlog, outreach as og
 from ..deps import rds
 from ..events import emit
 from ..alerts import send_alert
-from ..models import Instance
+from ..models import AuditLog, Instance, WaChat
 
 router = APIRouter(prefix="/internal", tags=["internal"])
 log = logging.getLogger("internal")
@@ -76,7 +76,9 @@ async def _handle(db: Session, request: Request, payload: dict[str, Any]) -> Non
             old_status = inst.status
             inst.status = _text(data.get("status"), 24) or inst.status
             if data.get("phone"):
-                inst.phone = _text(data.get("phone"), 32)
+                wiped = chatlog.note_phone(db, inst, _text(data.get("phone"), 32))  # another WhatsApp account linked here: never mix its chats with the old account's copy
+                if wiped:
+                    db.add(AuditLog(tenant_id=inst.tenant_id, user_id=None, action="chats.reset_new_number", detail=f"{inst.label}: {wiped['chats']} chats, {wiped['messages']} messages removed"))
             db.commit()
             if inst.status != old_status:
                 emit(db, inst.tenant_id, "instance.status", inst, {"status": inst.status, "phone": inst.phone})
@@ -85,8 +87,21 @@ async def _handle(db: Session, request: Request, payload: dict[str, Any]) -> Non
                 if old_status == "ready" and inst.status != "ready":  # a linked number dropped (disconnect or a fresh QR is needed)
                     await send_alert(db, inst.tenant_id, "session", f"WhatsApp number {inst.phone or inst.label} needs attention",
                                      [f"Your number {inst.label} ({inst.phone or 'not linked'}) is now '{inst.status}'.", "Open WhatsApp numbers and scan the QR code again if it does not reconnect on its own. Replies and follow-ups on this number wait until it is back."])
+    elif event == "message.sent" and sid:  # what the owner typed on the phone (or sent from this API): kept only when 'Keep all chats' is on
+        inst = db.query(Instance).filter(Instance.openwa_id == sid).first()
+        if inst:
+            chatlog.record_event(db, inst, event, data)
     elif event == "message.received" and sid:
         inst = db.query(Instance).filter(Instance.openwa_id == sid).first()
+        if inst:
+            chatlog.record_event(db, inst, event, data)  # every chat incl. groups and unknown numbers; no-op unless 'Keep all chats' is on for this number
+            if inst.sync_chats and not data.get("fromMe"):
+                rec = chatlog.parse_event(event, data)
+                if rec and rec["direction"] == "in":
+                    if rec["kind"] == "group" and not db.query(WaChat.id).filter(WaChat.instance_id == inst.id, WaChat.chat_id == rec["chat_id"], WaChat.name != "").first():
+                        chatlog.spawn(chatlog.resolve_group_name(inst.id, rec["chat_id"]))  # a group message carries the sender's name, not the group's: look an unnamed group up (once per 10 min)
+                    if inst.ai_mode != "off" and rec.get("body"):
+                        chatai.schedule(inst.id, rec, [str(x) for x in (data.get("mentionedIds") or []) if isinstance(x, str)][:20])  # the opt-in chat AI (see chatai.py)
         frm = _text(data.get("from"))
         text = _text(data.get("body")) or _text(data.get("text"))
         mkind = media_kind(_text(data.get("type"), 24).lower(), bool(data.get("hasMedia")))  # an image/PDF/voice note arrives with an empty or caption-only body

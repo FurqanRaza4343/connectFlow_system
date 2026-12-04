@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { api, Me } from '../api';
 import { DataCard, SecurityCard } from '../components/AccountSecurity';
+import { AgentsPanel } from '../components/AgentsPanel';
 import { applyTheme, DEFAULT_BRAND, fileToDataUrl, PRESETS, Theme, THEMES } from '../theme';
 
 const same = (a: Theme, b: Theme) => a.accent === b.accent && a.sidebar === b.sidebar && a.page === b.page;
@@ -46,6 +47,10 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         <div className="row"><input style={{ flex: 1, minWidth: 200 }} value={site} onChange={(e) => setSite(e.target.value)} placeholder="Your website, e.g. yourcompany.com" aria-label="Website" />
           <button onClick={() => run(async () => { const r = await api<{ website: string }>('/api/workspace/website', 'PUT', { website: site }); setSite(r.website); }, 'Website saved. It now shows in your sidebar.')} disabled={site === (t.website || '')}>Save website</button></div>
         <small className="muted">The website appears as “Visit website” in your dashboard sidebar.</small>
+        <label className="switch-row">
+          <span><b>Show my workspace name instead of “ConnectFlow”</b><small className="muted">The sidebar and the browser tab show “{t.name}”. Untick to show the ConnectFlow logo again. An uploaded logo (below) always wins in the sidebar.</small></span>
+          <input type="checkbox" role="switch" checked={t.brand.useName} onChange={(e) => run(() => api('/api/branding/name-mode', 'PUT', { useName: e.target.checked }), e.target.checked ? 'Your workspace name is shown now.' : 'The ConnectFlow brand is shown again.')} />
+        </label>
       </div>
 
       <div className="card stack" style={{ marginTop: 14 }}>
@@ -81,6 +86,7 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         </div>
       </div>
 
+      <AgentsPanel me={me} />
       <SecurityCard onChange={onChange} />
       {me.role === 'owner' && <DataCard />}
     </section>

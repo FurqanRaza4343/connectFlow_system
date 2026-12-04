@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from alembic import command
 from alembic.config import Config
@@ -14,7 +15,7 @@ from .config import settings
 from .db import SessionLocal, engine
 from .locks import ADV_STARTUP, advisory_lock, advisory_unlock
 from .models import Membership, Plan, Tenant, User
-from .routers import account, assets, twofactor, admin, admin_ext, admin_ops, admin_security, auth, billing, branding, google, onboarding, instances, internal, drafts, keys, leads, outreach, status, team, v1, webhooks
+from .routers import chats, gcampaigns, templates, account, assets, twofactor, admin, admin_ext, admin_ops, admin_security, auth, billing, branding, google, onboarding, instances, internal, drafts, keys, leads, outreach, status, team, v1, webhooks, workspaces, oauth, agent
 from .security import hash_password
 from .status_engine import StatusError
 from .telemetry import sweeper, v1_guard
@@ -43,6 +44,12 @@ app.include_router(outreach.router)
 app.include_router(assets.router)
 app.include_router(status.router)
 app.include_router(onboarding.router)
+app.include_router(workspaces.router)
+app.include_router(oauth.router)
+app.include_router(agent.router)
+app.include_router(chats.router)
+app.include_router(gcampaigns.router)
+app.include_router(templates.router)
 
 @app.exception_handler(StatusError)
 async def _status_error(_: Request, e: StatusError) -> JSONResponse:
@@ -52,6 +59,19 @@ async def _status_error(_: Request, e: StatusError) -> JSONResponse:
 
 app.middleware("http")(v1_guard)  # pre-auth per-IP limiter + 401-storm block for /v1
 app.middleware("http")(abuse.trial_guard)  # Trial workspaces: at most 3 new WhatsApp sessions per hour
+
+if settings.cors_origin_list:
+    # Split hosting (app on Netlify, API on its own subdomain). Added LAST so it is the outermost layer and answers preflights before any guard.
+    # Only the exact origins listed; credentials (the session cookie) are allowed for them and nobody else. The CSRF header + origin allowlist in deps.csrf_guard still apply.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Requested-With", "Authorization", "X-Workspace"],
+        expose_headers=["x-request-id", "content-disposition"],
+        max_age=600,
+    )
 
 MB = 1024 * 1024
 ASSET_LIMITS = {"trial": (20 * MB, 5), "starter": (200 * MB, 30), "growth": (2048 * MB, 200)}  # media library: (storage bytes, items) per plan

@@ -1,5 +1,6 @@
 """WhatsApp Status: the pure parts (renderer SVG, colours, captions and links, campaign slots). No database, Redis or network."""
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from app import status_campaigns as camp, status_engine as eng, status_render as r
@@ -64,7 +65,7 @@ def test_clean_fields_refuses_a_bad_link_and_trims():
 
 
 def test_plan_limits():
-    assert eng.plan_limits("trial") == {"postsPerDay": 1, "autopilot": False, "campaigns": False}
+    assert eng.plan_limits("trial") == {"postsPerDay": 1, "autopilot": False, "campaigns": False, "creditsPerMonth": 1500, "videos": False}
     assert eng.plan_limits("growth")["postsPerDay"] == 5
 
 
@@ -98,3 +99,12 @@ def test_compute_slots_time_zone_numbering_and_limits():
 def test_offers_allowed():
     assert camp.offers_allowed("30% off setup", "x") and camp.offers_allowed("", "Run a 20% discount week")
     assert not camp.offers_allowed("", "Promote our chatbot service")
+
+
+def test_a_seeded_design_choice_is_the_same_every_time_and_an_unseeded_one_is_free_to_vary():
+    p = SimpleNamespace(templates="gradient,badge,split,bold,minimal,band")
+    idea = {"headline": "Chat with customers", "badge": ""}
+    picks = {eng.pick_template(idea, p, seed="Chat with customers") for _ in range(30)}
+    assert len(picks) == 1 and picks <= {"gradient", "split", "bold", "minimal", "band"}                              # an agent's approval is bound to the plan: the design must not change between two calls
+    assert {eng.pick_template(idea, p, seed=s) for s in "abcdefghij"} != {next(iter(picks))}                           # other words can get other designs
+    assert eng.pick_template({"badge": "20% OFF"}, p, seed="x") in ("badge", "gradient", "split", "bold")

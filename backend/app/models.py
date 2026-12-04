@@ -41,8 +41,11 @@ class Tenant(Base):
     page_color: Mapped[str | None] = mapped_column(String(7), nullable=True)  # #rrggbb, null = default
     deletion_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # owner asked to delete the workspace; an admin acts manually
     website_url: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    brand_use_name: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # sidebar shows the workspace name instead of the ConnectFlow brand
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = no expiry (workspaces from before the 14-day trial)
+    agents_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # AI agents (MCP) may work in this workspace (invite-only phase)
+    agents_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # the owner's "pause all agents" switch
     onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = the first-run wizard has not been finished or skipped
     trial_reminder: Mapped[str] = mapped_column(String(8), default="", server_default="")  # last trial e-mail sent: "" | soon | ended
     # Stripe subscription state (all empty while the workspace has never subscribed)
@@ -99,6 +102,16 @@ class Instance(Base):
     status: Mapped[str] = mapped_column(String(24), default="created")
     outreach_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # False = API-only number, never used by the outreach sender
     over_limit: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # plan was downgraded below the number count: kept, but cannot send
+    sync_chats: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # opt-in: keep a copy of ALL chats/groups of this number (Chats & groups page)
+    sent_webhook: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # the gateway also delivers `message.sent` (messages typed on the phone) for this session
+    chats_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    show_avatars: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # opt-in: ask WhatsApp for profile pictures (extra lookups) on the Chats page
+    chats_phone: Mapped[str] = mapped_column(String(32), default="", server_default="")  # phone digits the stored chats belong to: a different number linked later wipes them
+    ai_mode: Mapped[str] = mapped_column(String(10), default="off", server_default="off")  # AI auto-reply for this number's chats: off | personal | groups | all
+    ai_groups_all: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # groups: answer EVERY message (default: only when the number is mentioned / replied to)
+    ai_disclose: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # start the first AI reply of a chat with "automated reply from ...'s AI assistant"
+    ai_instructions: Mapped[str] = mapped_column(Text, default="", server_default="")  # what the owner tells the AI (who they are, what to answer, what never to promise)
+    ai_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # when it was switched on: older messages are never answered
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -119,6 +132,9 @@ class AuditLog(Base):
     user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     action: Mapped[str] = mapped_column(String(64))
     detail: Mapped[str] = mapped_column(Text, default="")
+    actor: Mapped[str] = mapped_column(String(8), default="human", server_default="human")        # human | agent (an AI agent acting through MCP)
+    client_id: Mapped[str | None] = mapped_column(String(300), nullable=True)                   # the connected app, for agent actions
+    ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
 
 
 class ApiKey(Base):
@@ -295,6 +311,7 @@ class OutreachProfile(Base):
     notify_extra_emails: Mapped[str] = mapped_column(String(600), default="", server_default="")  # comma separated, max 3
     notify_digest: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     media: Mapped[dict] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))  # what to attach: firstMessage / followup1 / followup2 / replies (see app/assetlib.py)
+    system_instruction: Mapped[str] = mapped_column(Text, default="", server_default="")  # the owner's own rules for every AI call (see ai.owner_rules); the built-in protections always come first
 
 
 class Draft(Base):
@@ -328,6 +345,7 @@ class Asset(Base):
     kind: Mapped[str] = mapped_column(String(12))  # image | document | video | link
     label: Mapped[str] = mapped_column(String(120), default="")
     tags: Mapped[list] = mapped_column(JSON, default=list, server_default=text("'[]'::json"))  # services | pricing | portfolio | trust | booking | ...
+    prompt: Mapped[str] = mapped_column(String(500), default="", server_default="")  # when the AI should send this file ("send when the customer asks about our services"); empty = tags only
     mime: Mapped[str] = mapped_column(String(80), default="")
     size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     sha256: Mapped[str] = mapped_column(String(64), default="")
@@ -337,6 +355,20 @@ class Asset(Base):
     link_url: Mapped[str] = mapped_column(String(500), default="")
     link_title: Mapped[str] = mapped_column(String(200), default="")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ReplyTemplate(Base):
+    """A ready-made answer the AI may use: when to use it (`prompt`), the exact text and up to 4 files / links of the media library (e.g. the address + a location picture + a PDF)."""
+
+    __tablename__ = "reply_templates"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    prompt: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    body: Mapped[str] = mapped_column(Text, default="", server_default="")
+    asset_ids: Mapped[list] = mapped_column(JSON, default=list, server_default=text("'[]'::json"))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -469,7 +501,7 @@ class StatusProfile(Base):
     times: Mapped[str] = mapped_column(String(40), default="11:00,19:00", server_default="11:00,19:00")  # local posting times (workspace timezone)
     per_day: Mapped[int] = mapped_column(Integer, default=2, server_default="2")
     approval: Mapped[str] = mapped_column(String(8), default="review", server_default="review")  # review | auto
-    image_style: Mapped[str] = mapped_column(String(8), default="card", server_default="card")  # card | ai | mixed
+    image_style: Mapped[str] = mapped_column(String(8), default="card", server_default="card")  # card | ai | mixed  ("AI Creativity": mixed = GlobalGPT pictures while the limits allow, free designed cards after)
     image_daily_cap: Mapped[int] = mapped_column(Integer, default=3, server_default="3")
     image_monthly_cap: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
     language: Mapped[str] = mapped_column(String(12), default="English", server_default="English")  # English | Roman Urdu | Urdu
@@ -484,6 +516,9 @@ class StatusProfile(Base):
     templates: Mapped[str] = mapped_column(String(120), default="gradient,band,split,badge,minimal,bold,frame,diagonal", server_default="gradient,band,split,badge,minimal,bold,frame,diagonal")
     offers: Mapped[str] = mapped_column(Text, default="", server_default="")  # the ONLY discounts the AI may state
     recipients: Mapped[str] = mapped_column(Text, default="", server_default="")  # extra audience numbers (digits, comma separated)
+    use_contacts: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # also show the Status to the connected number's own WhatsApp contacts (address book, the most recent 256)
+    creativity_video: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # AI Creativity may also make short videos (about 7x the credits of a picture)
+    creativity_credits: Mapped[int] = mapped_column(Integer, default=10000, server_default="10000")  # GlobalGPT credits this workspace may spend in a month
 
 
 class StatusCampaign(Base):
@@ -504,6 +539,9 @@ class StatusCampaign(Base):
     start_date: Mapped[str] = mapped_column(String(10), default="")  # local YYYY-MM-DD of day 1
     language: Mapped[str] = mapped_column(String(12), default="English")
     style: Mapped[str] = mapped_column(String(8), default="card")
+    photos: Mapped[list] = mapped_column(JSON, default=list, server_default=text("'[]'::json"))  # the owner's own pictures: [{key, note}] (storage keys of this workspace)
+    fill_cards: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # the posts without a picture of their own become free designed cards
+    photo_text: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # draw the headline on the owner's pictures (off = the picture as it is, text in the caption)
     # planning | asking | planned | generating | review | running | paused | done | cancelled | failed. The WORKER does the AI steps.
     state: Mapped[str] = mapped_column(String(12), default="planning")
     questions: Mapped[list] = mapped_column(JSON, default=list)
@@ -527,7 +565,7 @@ class StatusPost(Base):
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
     campaign_id: Mapped[str | None] = mapped_column(ForeignKey("status_campaigns.id", ondelete="SET NULL"), nullable=True)
     mode: Mapped[str] = mapped_column(String(10), default="own")  # ai | prompt | own | auto | campaign
-    kind: Mapped[str] = mapped_column(String(6), default="image")  # image | text
+    kind: Mapped[str] = mapped_column(String(6), default="image")  # image | text | video  (a video post keeps its mp4 in image_key)
     state: Mapped[str] = mapped_column(String(10), default="draft")  # draft | scheduled | posting | posted | failed | cancelled
     template: Mapped[str] = mapped_column(String(12), default="gradient")
     headline: Mapped[str] = mapped_column(String(120), default="")
@@ -545,6 +583,10 @@ class StatusPost(Base):
     overlay: Mapped[int] = mapped_column(Integer, default=48)
     pos: Mapped[str] = mapped_column(String(6), default="center")
     plain: Mapped[bool] = mapped_column(Boolean, default=False)
+    fit: Mapped[str] = mapped_column(String(8), default="", server_default="")  # how a picture sits in the story: '' = automatic | contain (whole picture) | cover (fills the screen)
+    zoom: Mapped[int] = mapped_column(Integer, default=100, server_default="100")  # percent, 30..400
+    px: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # move left/right, -100..100 (% of the story width)
+    py: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # move up/down, -100..100 (% of the story height)
     bg_key: Mapped[str] = mapped_column(String(120), default="")  # AI or uploaded background (storage key)
     bg_is_upload: Mapped[bool] = mapped_column(Boolean, default=False)
     image_key: Mapped[str] = mapped_column(String(120), default="")  # the final PNG (storage key)
@@ -572,3 +614,250 @@ class StatusUsageDaily(Base):
     copies: Mapped[int] = mapped_column(Integer, default=0)
     posted: Mapped[int] = mapped_column(Integer, default=0)
     cost_micro: Mapped[int] = mapped_column(BigInteger, default=0)
+    credits: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")   # GlobalGPT credits used by AI pictures / videos
+
+
+# ---------------------------------------------------------------- Chats & groups (all chats of a number) and group sends
+class WaChat(Base):
+    """One WhatsApp chat (a person or a group) of a linked number. Filled from gateway events and the on-demand sync; read by the Chats and Groups pages."""
+
+    __tablename__ = "wa_chats"
+    __table_args__ = (UniqueConstraint("instance_id", "chat_id"), Index("ix_wa_chats_tenant_last", "tenant_id", "last_message_at"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    instance_id: Mapped[str] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), index=True)
+    chat_id: Mapped[str] = mapped_column(String(80))  # 923001234567@c.us | 1203630...@g.us
+    kind: Mapped[str] = mapped_column(String(12), default="individual", server_default="individual")  # individual | group
+    name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_body: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    last_direction: Mapped[str] = mapped_column(String(3), default="", server_default="")  # in | out
+    unread: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    members: Mapped[int | None] = mapped_column(Integer, nullable=True)  # groups: participant count (from the group details)
+    is_admin: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # groups: is the linked number an admin
+    announce: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # groups: only admins may post
+    details_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    ai_muted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # the AI stays quiet in this chat (set from the chat header)
+
+
+class AiChatLog(Base):
+    """What the chat AI did with an incoming message: sent, written but not sent (dry-run), skipped (and why) or failed. Shown on the Chats page."""
+
+    __tablename__ = "ai_chat_log"
+    __table_args__ = (Index("ix_ai_chat_log_inst_at", "instance_id", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    instance_id: Mapped[str] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"))
+    chat_id: Mapped[str] = mapped_column(String(80))
+    chat_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    kind: Mapped[str] = mapped_column(String(12), default="individual", server_default="individual")
+    incoming: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    reply: Mapped[str] = mapped_column(String(1200), default="", server_default="")
+    status: Mapped[str] = mapped_column(String(10))  # sent | dry | skipped | failed
+    reason: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WaMessage(Base):
+    """A message of any chat of a number (including groups and phone-typed messages). Removed by the retention job after CHATLOG_RETENTION_DAYS."""
+
+    __tablename__ = "wa_messages"
+    __table_args__ = (UniqueConstraint("instance_id", "wa_id"), Index("ix_wa_messages_chat", "instance_id", "chat_id", "created_at"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    instance_id: Mapped[str] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"))
+    chat_id: Mapped[str] = mapped_column(String(80))
+    wa_id: Mapped[str | None] = mapped_column(String(120), nullable=True)  # WhatsApp message id (dedupe); NULL when the gateway gave none
+    direction: Mapped[str] = mapped_column(String(3))  # in | out
+    author: Mapped[str] = mapped_column(String(80), default="", server_default="")  # group messages: the member who wrote it
+    author_name: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    body: Mapped[str] = mapped_column(Text, default="", server_default="")
+    media_kind: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    source: Mapped[str] = mapped_column(String(10), default="webhook", server_default="webhook")  # webhook | sync | groupsend | manual
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)  # the message time
+    author_phone: Mapped[str] = mapped_column(String(32), default="", server_default="")  # group messages: the member's phone digits when the gateway could resolve them
+    media_mime: Mapped[str] = mapped_column(String(80), default="", server_default="")  # the file itself is NOT kept here: it is fetched from the gateway when someone opens it
+    media_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    media_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quoted_id: Mapped[str] = mapped_column(String(120), default="", server_default="")  # the message this one replies to (its WhatsApp id)
+    quoted_body: Mapped[str] = mapped_column(String(300), default="", server_default="")
+
+
+class GroupSend(Base):
+    """One 'send this message to these groups' job: the selected groups are served one by one with a random gap, within the daily limits."""
+
+    __tablename__ = "group_sends"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    instance_id: Mapped[str] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), index=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    asset_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # one image from the media library (the text becomes its caption)
+    status: Mapped[str] = mapped_column(String(12), default="running", server_default="running", index=True)  # running | paused | done | cancelled
+    note: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    gap_min: Mapped[int] = mapped_column(Integer, default=45, server_default="45")  # seconds between two groups (random between min and max)
+    gap_max: Mapped[int] = mapped_column(Integer, default=120, server_default="120")
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # the next group is served at/after this time (also the worker's lease)
+    status_post_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # the WhatsApp Status post made together with this send (one composer, Status + groups)
+    status_note: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    campaign_id: Mapped[str | None] = mapped_column(ForeignKey("group_campaigns.id", ondelete="SET NULL"), nullable=True, index=True)  # set when a campaign made this job (a daily post)
+    post_index: Mapped[int | None] = mapped_column(Integer, nullable=True)                                                      # which post of the campaign went out
+    resume_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # a paused job with a time resumes by itself then (daily limit); NULL = paused by a person
+    total: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sent: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    failed: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    skipped: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GroupSendItem(Base):
+    __tablename__ = "group_send_items"
+    __table_args__ = (UniqueConstraint("send_id", "chat_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    send_id: Mapped[str] = mapped_column(ForeignKey("group_sends.id", ondelete="CASCADE"), index=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    chat_id: Mapped[str] = mapped_column(String(80))
+    group_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[str] = mapped_column(String(10), default="pending", server_default="pending")  # pending | sending | sent | failed | skipped
+    error: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GroupCampaign(Base):
+    """A repeating post to WhatsApp groups (and chosen people) of one number: every day (or chosen weekdays) at a set time one post goes out, the posts rotate.
+    Each run becomes an ordinary `GroupSend` job, so every safety rule of group sends (gaps, daily limits, dry-run, STOP) applies."""
+
+    __tablename__ = "group_campaigns"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    instance_id: Mapped[str] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(10), default="active", server_default="active", index=True)    # active | paused | finished
+    posts: Mapped[list] = mapped_column(JSON, default=list)             # [{"text": "...", "assetId": "..."|null}, ...] in sending order
+    targets: Mapped[list] = mapped_column(JSON, default=list)           # [{"chatId": "...@g.us|...@c.us", "name": "...", "kind": "group"|"individual"}, ...]
+    send_time: Mapped[str] = mapped_column(String(5), default="10:00")  # HH:MM in `tz`
+    days: Mapped[list] = mapped_column(JSON, default=list)              # weekdays it runs on, Monday = 0
+    tz: Mapped[str] = mapped_column(String(40), default="UTC")
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    repeat: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")   # after the last post: start again (True) or finish (False)
+    gap_min: Mapped[int] = mapped_column(Integer, default=45, server_default="45")
+    gap_max: Mapped[int] = mapped_column(Integer, default=120, server_default="120")
+    also_status: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # every run also posts the same post as a WhatsApp Status (shown to the contacts)
+    next_index: Mapped[int] = mapped_column(Integer, default=0, server_default="0")     # which post goes out next
+    runs: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_note: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+# ---------------------------------------------------------------- agents (MCP + OAuth)
+class OAuthClient(Base):
+    """An app that may ask a user to connect it: ChatGPT / Claude / Hermes ... (client id = a metadata-document URL, or one we issued by dynamic registration)."""
+
+    __tablename__ = "oauth_clients"
+    id: Mapped[str] = mapped_column(String(300), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    kind: Mapped[str] = mapped_column(String(8), default="dcr")           # cimd | dcr
+    redirect_uris: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OAuthGrant(Base):
+    """What a user allowed one app to do in one workspace (revoking it ends every token of the app there)."""
+
+    __tablename__ = "oauth_grants"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    client_id: Mapped[str] = mapped_column(String(300))
+    client_name: Mapped[str] = mapped_column(String(200), default="")
+    scopes: Mapped[str] = mapped_column(String(600), default="")           # space separated
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    kind: Mapped[str] = mapped_column(String(8), default="oauth")          # oauth (the browser sign-in) | pat (an access token the owner made in Settings, for agents that cannot sign in)
+    pat_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)      # sha256 of the token (the token itself is shown once and never stored)
+
+
+class OAuthRefresh(Base):
+    __tablename__ = "oauth_refresh_tokens"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    grant_id: Mapped[str] = mapped_column(ForeignKey("oauth_grants.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)           # set when it was exchanged: presenting it again = theft, the whole grant is revoked
+
+
+class AgentApproval(Base):
+    """A step the agent may not take alone: the user opens a link, sees exactly what will happen and approves (go live, plan change, delete ...)."""
+
+    __tablename__ = "agent_approvals"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    grant_id: Mapped[str] = mapped_column(String(36))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    action: Mapped[str] = mapped_column(String(32))
+    args_hash: Mapped[str] = mapped_column(String(64))
+    summary: Mapped[str] = mapped_column(String(500), default="")
+    status: Mapped[str] = mapped_column(String(10), default="pending")      # pending | approved | denied | used
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)      # what the person sees on the approval page (the plan, the spoken lines, credits, chats ...): the server's own rendering of the hashed arguments
+
+
+class AgentJob(Base):
+    """A long job an agent asked for AFTER the owner approved it (AI pictures, a story video). The worker makes it (a deploy cannot lose it: it is a row, not a task in a process); the agent asks for its state."""
+
+    __tablename__ = "agent_jobs"
+    __table_args__ = (Index("ix_agent_jobs_status_created", "status", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    grant_id: Mapped[str] = mapped_column(String(36), default="")
+    kind: Mapped[str] = mapped_column(String(10))                                   # pictures | video
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)                       # the validated plan the owner approved
+    status: Mapped[str] = mapped_column(String(10), default="queued", index=False)  # queued | running | done | failed
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str] = mapped_column(String(500), default="")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentInvite(Base):
+    """A code the platform owner gives out so that a workspace may use AI agents (invite-only phase)."""
+
+    __tablename__ = "agent_invites"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    note: Mapped[str] = mapped_column(String(120), default="")
+    uses_left: Mapped[int] = mapped_column(Integer, default=1)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class McpCall(Base):
+    """One tool call of an agent (no arguments are stored, only their hash): the activity list a user sees under Connected apps."""
+
+    __tablename__ = "mcp_calls"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    grant_id: Mapped[str] = mapped_column(String(36), index=True)
+    client_id: Mapped[str] = mapped_column(String(300), default="")
+    tool: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(8), default="ok")           # ok | error | denied
+    ms: Mapped[int] = mapped_column(Integer, default=0)
+    args_hash: Mapped[str] = mapped_column(String(16), default="")

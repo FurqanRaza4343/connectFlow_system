@@ -64,7 +64,7 @@ that nothing refers to (failed uploads, deleted workspaces) are deleted after an
 ## Safe-sending rules (constants in `app/media.py`)
 | rule | value |
 |---|---|
-| a number younger than | **3 days** never sends media (the message goes out as text only, with the reason on the draft) |
+| a number younger than | **3 days** never sends media in first messages and follow-ups (the message goes out as text only, with the reason on the draft). **Replies** to a person who wrote first are exempt (2026-11-25): they may carry the files / template the person asked for from day one |
 | while the number is warming up (< 5 days) | media is at most **30 %** of that day's outbound messages from the number (the 4th message may carry media, then the 7th, ...) |
 | pause between parts of one draft | random 3-10 s |
 | variants | up to 5, round-robin per send |

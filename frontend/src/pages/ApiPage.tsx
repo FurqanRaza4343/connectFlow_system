@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, Instance, Me } from '../api';
+import { api, API_BASE, Instance, Me } from '../api';
 import { Modal } from '../components/Modal';
 
 type Key = { id: string; name: string; prefix: string; instanceId: string | null; createdAt: string; lastUsedAt: string | null; revoked: boolean; expiresAt: string | null; expired: boolean;
@@ -28,7 +28,7 @@ export function ApiPage({ me }: { me: Me }) {
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState('');
   const canManage = ['owner', 'admin'].includes(me.role);
-  const origin = location.origin;
+  const origin = API_BASE || location.origin;  // the public API base shown in the code samples
 
   const load = useCallback(async () => {
     try {

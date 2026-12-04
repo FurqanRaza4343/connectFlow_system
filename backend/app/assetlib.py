@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import bytecache, media, storage
 from .deps import rds
-from .models import Asset, AssetVariant, Draft, DraftAsset, Message, OutreachProfile, Plan, Tenant
+from .models import Asset, AssetVariant, Draft, DraftAsset, Message, OutreachProfile, Plan, ReplyTemplate, Tenant
 
 log = logging.getLogger("assets")
 
@@ -49,7 +49,7 @@ def file_url(asset_id: str, thumb: bool = False, variant_id: str = "") -> str:
 def asset_out(a: Asset, variants: list[AssetVariant] | None = None, used: int = 0) -> dict[str, Any]:
     is_link = a.kind == "link"
     return {
-        "id": a.id, "kind": a.kind, "label": a.label, "tags": list(a.tags or []), "mime": a.mime, "sizeBytes": int(a.size_bytes or 0),
+        "id": a.id, "kind": a.kind, "label": a.label, "tags": list(a.tags or []), "prompt": a.prompt or "", "mime": a.mime, "sizeBytes": int(a.size_bytes or 0),
         "previewUrl": None if is_link else file_url(a.id), "thumbUrl": file_url(a.id, thumb=True) if (a.kind == "image" and a.thumb_key) else None,
         "linkUrl": a.link_url if is_link else None, "title": a.link_title if is_link else "", "usedCount": used, "createdAt": a.created_at.isoformat(),
         "variants": [{"id": v.id, "mime": v.mime, "sizeBytes": int(v.size_bytes or 0), "previewUrl": file_url(a.id, variant_id=v.id)} for v in (variants or [])],
@@ -252,6 +252,50 @@ def forget_in_profile(db: Session, tenant_id: str, asset_id: str) -> None:
         cfg["firstMessage"]["mode"] = "off"
     if changed:
         p.media = cfg
+
+
+def forget_in_templates(db: Session, tenant_id: str, asset_id: str) -> None:
+    """An asset was deleted: take it out of every template that carried it."""
+    for t in db.query(ReplyTemplate).filter(ReplyTemplate.tenant_id == tenant_id).all():
+        if asset_id in (t.asset_ids or []):
+            t.asset_ids = [i for i in t.asset_ids if i != asset_id]
+
+
+# ------------------------------------------------------------------ what the AI may attach to a reply
+def asset_brief(a: Asset) -> dict[str, Any]:
+    return {"id": a.id, "label": a.label, "tags": list(a.tags or []), "kind": a.kind, "prompt": a.prompt or ""}
+
+
+def template_out(t: ReplyTemplate, by_id: dict[str, Asset]) -> dict[str, Any]:
+    ids = [i for i in (t.asset_ids or []) if isinstance(i, str)]
+    return {"id": t.id, "name": t.name, "prompt": t.prompt, "body": t.body, "enabled": t.enabled, "assetIds": [i for i in ids if i in by_id],
+            "assets": [attachment_out(by_id[i]) for i in ids if i in by_id], "createdAt": t.created_at.isoformat()}
+
+
+def reply_pool(db: Session, tenant_id: str, cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(files the AI may attach, templates it may use) when answering a customer. Both are empty while 'AI replies may attach files' is off.
+    A file is eligible when it carries an allowed tag OR the owner wrote a 'when to send' prompt for it; a template when it is enabled. The AI only
+    ever gets ids from these lists, and whatever it answers is re-checked against them."""
+    if not cfg["replies"]["enabled"]:
+        return [], []
+    allow = cfg["replies"]["allowTags"]
+    files = [asset_brief(a) for a in db.query(Asset).filter(Asset.tenant_id == tenant_id).order_by(Asset.created_at).all() if (a.storage_key or a.kind == "link")]
+    pool = [f for f in files if media.eligible_for_replies(f, allow)][:60]
+    tpls = [{"id": t.id, "name": t.name, "when": t.prompt, "body": t.body, "assetIds": [i for i in (t.asset_ids or []) if isinstance(i, str)]}
+            for t in db.query(ReplyTemplate).filter(ReplyTemplate.tenant_id == tenant_id, ReplyTemplate.enabled.is_(True)).order_by(ReplyTemplate.created_at).limit(media.MAX_TEMPLATES).all()]
+    return pool, tpls
+
+
+def resolve_reply_extras(db: Session, tenant_id: str, pool: list[dict[str, Any]], templates: list[dict[str, Any]], wanted_template: object, wanted_assets: list[str], limit: int = 4) -> tuple[dict[str, Any] | None, list[Asset]]:
+    """What the AI's answer really adds to a reply: (the template it named, the files to attach). The template's own files come first, then the files the AI picked on its own;
+    ids outside the server-built pool are dropped; at most `limit` files in total."""
+    tpl = media.pick_template(templates, wanted_template)
+    ids: list[str] = []
+    if tpl:
+        ids += [i for i in tpl["assetIds"] if i not in ids]
+    ids += [i for i in media.select_in_pool(pool, wanted_assets) if i not in ids]
+    found = assets_by_ids(db, tenant_id, ids)  # unknown / deleted ids vanish here
+    return tpl, found[:limit]
 
 
 def used_counts(db: Session, tenant_id: str) -> dict[str, int]:

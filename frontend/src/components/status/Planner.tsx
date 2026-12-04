@@ -13,7 +13,7 @@ function Kpi({ label, n, sub }: { label: string; n: string | number; sub: string
   return <div className="st-kpi"><small>{label}</small><b>{n}</b><small>{sub}</small></div>;
 }
 
-function CalendarGrid({ cal, today, tz, onOpen }: { cal: Calendar; today: string; tz: string; onOpen: (it: CalItem) => void }) {
+function CalendarGrid({ cal, today, tz, onOpen, onAdd }: { cal: Calendar; today: string; tz: string; onOpen: (it: CalItem) => void; onAdd?: (date: string) => void }) {
   const [y, mo] = cal.month.split('-').map(Number);
   const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   const lead = (new Date(Date.UTC(y, mo - 1, 1)).getUTCDay() + 6) % 7; // Monday first
@@ -25,7 +25,9 @@ function CalendarGrid({ cal, today, tz, onOpen }: { cal: Calendar; today: string
     const items = by[date] ?? [];
     cells.push(
       <div key={date} className={`cal-cell${date === today ? ' today' : ''}`}>
-        <div className="cal-d">{d}{items.length > 0 && <span className="cal-n">{items.length}</span>}</div>
+        <div className="cal-d">{d}{items.length > 0 && <span className="cal-n">{items.length}</span>}
+          {onAdd && date >= today && <button type="button" className="cal-add" title={`Add a post on ${date}`} aria-label={`Add a post on ${date}`} onClick={() => onAdd(date)}>+</button>}
+        </div>
         {items.slice(0, 3).map((it) => {
           const [ic, label, col] = STATE_ICON[it.state] ?? STATE_ICON.draft;
           return (
@@ -41,8 +43,8 @@ function CalendarGrid({ cal, today, tz, onOpen }: { cal: Calendar; today: string
   return <div className="cal-grid">{WEEK.map((w) => <div key={w} className="cal-w">{w}</div>)}{cells}</div>;
 }
 
-export function Planner({ data, canEdit, notify, reloadData, onEdit, onRepost }: {
-  data: StatusData; canEdit: boolean; notify: Notify; reloadData: () => void; onEdit: (p: Post) => void; onRepost: (p: Post) => void;
+export function Planner({ data, canEdit, notify, reloadData, onEdit, onRepost, onAddAt }: {
+  data: StatusData; canEdit: boolean; notify: Notify; reloadData: () => void; onEdit: (p: Post) => void; onRepost: (p: Post) => void; onAddAt: (date: string) => void;
 }) {
   const cap = data.capabilities, tz = cap.timezone;
   const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
@@ -129,7 +131,8 @@ export function Planner({ data, canEdit, notify, reloadData, onEdit, onRepost }:
       <div className="card st-sect">
         <div className="row between st-gap"><h2>Calendar</h2><b>{monthLabel(shown)}</b>
           <span className="row"><button type="button" aria-label="Previous month" onClick={() => setMonth(addMonth(shown, -1))}>‹</button><button type="button" onClick={() => setMonth(null)}>Today</button><button type="button" aria-label="Next month" onClick={() => setMonth(addMonth(shown, 1))}>›</button></span></div>
-        <CalendarGrid cal={cal} today={stats.today} tz={tz} onOpen={openItem} />
+        <CalendarGrid cal={cal} today={stats.today} tz={tz} onOpen={openItem} onAdd={canEdit ? onAddAt : undefined} />
+        <p className="muted st-small">{canEdit ? 'Click a post to open it. Click the + on a day to add another post on that day (it opens the Create tab with the day filled in).' : 'Click a post to open it.'} Times are in {tz}.</p>
         <div className="st-legend st-gap">{['posted', 'scheduled', 'draft', 'failed'].map((k) => <span key={k}><b style={{ color: STATE_ICON[k][2] }}>{STATE_ICON[k][0]}</b> {STATE_ICON[k][1]}</span>)}</div>
       </div>
 

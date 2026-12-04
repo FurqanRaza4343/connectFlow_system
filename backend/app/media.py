@@ -177,6 +177,59 @@ def select_for_reply(assets: list[dict], allow_tags: list[str], wanted_ids: list
     return chosen[:limit]
 
 
+MAX_PROMPT = 500
+MAX_TEMPLATES = 30
+TEMPLATE_MAX_ASSETS = 4
+TEMPLATE_BODY_MAX = 1500
+
+
+def clean_prompt(raw: object) -> str:
+    """The owner's 'when to send this' sentence: whitespace tidied, at most 500 characters."""
+    return re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", str(raw or ""))).strip()[:MAX_PROMPT]
+
+
+def eligible_for_replies(asset: dict, allow_tags: list[str]) -> bool:
+    """May the AI attach this file to a reply? Yes when the owner wrote a 'when to send' prompt for it (an explicit instruction) or it carries an allowed tag."""
+    if str(asset.get("prompt") or "").strip():
+        return True
+    allowed = {t.lower() for t in allow_tags}
+    return bool(allowed.intersection(str(t).lower() for t in asset.get("tags", [])))
+
+
+def select_in_pool(pool: list[dict], wanted_ids: list[str], limit: int = REPLY_MAX_ASSETS) -> list[str]:
+    """The ids the AI asked to attach, kept only when they are in the pool the SERVER built (so a made-up or foreign id is dropped), once each, in order."""
+    ids = {a["id"] for a in pool}
+    chosen: list[str] = []
+    for i in wanted_ids:
+        if i in ids and i not in chosen:
+            chosen.append(i)
+    return chosen[:limit]
+
+
+def pick_template(templates: list[dict], wanted: object) -> dict | None:
+    """The template the AI named, only if it is one of the enabled templates handed to it."""
+    if not isinstance(wanted, str) or not wanted:
+        return None
+    return next((t for t in templates if t["id"] == wanted), None)
+
+
+def compose_text(lead_in: str, template_body: str, limit: int = 4000) -> str:
+    """A short AI lead-in followed by the template's ready text, exactly as the owner wrote it (the AI never rewrites an address or a price list)."""
+    return "\n\n".join(x.strip() for x in (lead_in, template_body) if x and x.strip())[:limit]
+
+
+_WORD = re.compile(r"[a-z0-9؀-ۿ]{4,}")
+
+
+def fake_pick_template(incoming: str, templates: list[dict]) -> str | None:
+    """AI_FAKE mode only: the first template whose name or 'when to use' shares a word (4+ letters) with the message."""
+    words = set(_WORD.findall((incoming or "").lower()))
+    for t in templates:
+        if words.intersection(_WORD.findall(f"{t.get('name', '')} {t.get('when', '')}".lower())):
+            return t["id"]
+    return None
+
+
 TOPIC_TAGS = {"services": ("services", "portfolio"), "pricing": ("pricing",), "trust": ("trust", "portfolio"), "scheduling": ("booking",), "other": (), "smalltalk": ()}
 
 

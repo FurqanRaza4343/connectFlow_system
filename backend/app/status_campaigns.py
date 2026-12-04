@@ -7,6 +7,7 @@ safety checks). Nothing is posted without that approval.
 
 The slow AI steps (planning, writing) run in the WORKER: the API only records what the operator asked for (state 'planning' / 'generating'),
 so a restart or a second replica never loses or duplicates the work. `campaign_step()` claims one campaign with FOR UPDATE SKIP LOCKED."""
+import asyncio
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -16,13 +17,22 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from . import ai, status_engine as eng
+from . import ai, status_creativity as cre, status_engine as eng
 from .db import SessionLocal
 from .models import OutreachProfile, StatusCampaign, StatusPost, StatusProfile, Tenant
 
 log = logging.getLogger("status")
-MAX_SLOTS, MAX_DAYS, BATCH = 150, 45, 5
+MAX_SLOTS, MAX_DAYS, BATCH, MAX_PHOTOS = 150, 45, 5, 60
 CLAIM_STALE = timedelta(minutes=5)
+
+
+async def _keepalive(campaign_id: str) -> None:
+    """While a GlobalGPT picture or video is being made (minutes) the campaign's claim is renewed every minute, so no other worker takes it over."""
+    while True:
+        await asyncio.sleep(60)
+        with SessionLocal() as db2:
+            db2.query(StatusCampaign).filter(StatusCampaign.id == campaign_id, StatusCampaign.state == "generating").update({"claimed_at": datetime.now(timezone.utc)})
+            db2.commit()
 _TIME = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
 
 
@@ -68,6 +78,48 @@ def compute_slots(*, days: int, interval_hours: int, per_day: int, window_from: 
     return slots
 
 
+def spread(n: int, k: int) -> list[int]:
+    """`k` distinct positions out of 0..n-1, spread evenly over the whole range (so a few own pictures are not all bunched at the start)."""
+    if n <= 0 or k <= 0:
+        return []
+    k = min(k, n)
+    return [min(n - 1, int((i + 0.5) * n / k)) for i in range(k)]
+
+
+def thin_slots(slots: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
+    """Keep `k` evenly spread slots (numbered again from 1): 'use only my pictures' with fewer pictures than planned posts."""
+    return [{**slots[i], "n": j + 1} for j, i in enumerate(spread(len(slots), k))]
+
+
+def mark_photos(slots: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
+    """Give the first `k` pictures to evenly spread slots (field `pi` = the picture's position in the campaign's list). The other slots become designed cards."""
+    out = [dict(s) for s in slots]
+    for j, i in enumerate(spread(len(out), k)):
+        out[i]["pi"] = j
+    return out
+
+
+def clean_photos(tenant_id: str, raw: Any) -> list[dict[str, str]]:
+    """[{key, note}] from the request. Every key must be a picture THIS workspace uploaded a moment ago (/api/status/upload leaves a marker): a key
+    of another workspace, or an invented one, is refused. The note says what the picture shows (the AI cannot see it) and is optional."""
+    if not raw:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_PHOTOS:
+        raise eng.StatusError(422, f"You can add at most {MAX_PHOTOS} pictures to one campaign")
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for it in raw:
+        key = str((it or {}).get("key") if isinstance(it, dict) else it or "")[:200]
+        if not key or key in seen:
+            continue
+        if not eng.rds.exists(f"status:upload:{tenant_id}:{key}"):
+            raise eng.StatusError(422, "One of the pictures is missing or expired: remove it and add it again")
+        seen.add(key)
+        note = re.sub(r"\s+", " ", str((it or {}).get("note") or "") if isinstance(it, dict) else "").strip()[:80]
+        out.append({"key": key, "note": note})
+    return out
+
+
 def offers_allowed(offers: str, brief: str) -> bool:
     return bool(offers.strip()) or bool(re.search(r"\b(off|discount|sale|offer|promo|deal)\b|%", brief, re.I))
 
@@ -91,6 +143,7 @@ def campaign_out(db: Session, c: StatusCampaign) -> dict[str, Any]:
         "windowTo": c.window_to, "startDate": c.start_date, "language": c.language, "style": c.style, "state": c.state, "questions": c.questions or [], "summary": c.summary,
         "error": c.error, "busySince": eng.iso(c.busy_since), "total": c.total, "generated": c.generated, "counts": counts, "slots": slots,
         "maxPerDay": max(per_day.values(), default=0), "createdAt": eng.iso(c.created_at),
+        "ownPictures": len(c.photos or []), "fillCards": bool(c.fill_cards), "photoText": bool(c.photo_text),
     }
 
 
@@ -122,6 +175,16 @@ def create_campaign(db: Session, tenant: Tenant, data: dict[str, Any]) -> Status
     if start < today:
         raise eng.StatusError(422, "The start date cannot be in the past")
     slots = compute_slots(days=days, interval_hours=interval, per_day=per_day, window_from=wf, window_to=wt, start=start, tz=tz)
+    photos = clean_photos(tenant.id, data.get("photos"))
+    fill = data.get("fill_cards") is not False          # default: the posts without a picture of their own become free designed cards
+    if len(photos) > len(slots):
+        raise eng.StatusError(422, f"You added {len(photos)} pictures but this schedule has only {len(slots)} posts: remove {len(photos) - len(slots)} picture(s), or plan more days or posts a day")
+    if not fill:
+        if not photos:
+            raise eng.StatusError(422, "Add at least one picture, or let the other posts be free designed cards")
+        if len(photos) < len(slots):
+            slots = thin_slots(slots, len(photos))      # only the days that have a picture: spread over the whole period
+    slots = mark_photos(slots, len(photos))
     perday: dict[str, int] = {}
     for s in slots:
         perday[s["date"]] = perday.get(s["date"], 0) + 1
@@ -131,8 +194,8 @@ def create_campaign(db: Session, tenant: Tenant, data: dict[str, Any]) -> Status
     language = data.get("language") if data.get("language") in ("English", "Roman Urdu", "Urdu") else p.language
     c = StatusCampaign(tenant_id=tenant.id, name=(str(data.get("name") or "").strip() or brief[:40])[:80], brief=brief[:1200],
                        goal=data.get("goal") if data.get("goal") in ("awareness", "leads", "offer", "trust") else "awareness", days=days, interval_hours=interval, per_day=per_day,
-                       window_from=wf, window_to=wt, start_date=start.isoformat(), language=language, style="ai" if data.get("style") == "ai" else "card",
-                       state="planning", plan={"slots": slots}, total=len(slots), busy_since=datetime.now(timezone.utc))
+                       window_from=wf, window_to=wt, start_date=start.isoformat(), language=language, style=data.get("style") if data.get("style") in ("ai", "aivid") else "card",
+                       photos=photos, fill_cards=fill, photo_text=bool(data.get("photo_text")), state="planning", plan={"slots": slots}, total=len(slots), busy_since=datetime.now(timezone.utc))
     db.add(c)
     db.commit()
     db.refresh(c)
@@ -238,8 +301,12 @@ async def remove_campaign(db: Session, tenant_id: str, cid: str) -> None:
     for s in db.query(StatusPost).filter(StatusPost.campaign_id == c.id, StatusPost.state.in_(("draft", "cancelled", "failed"))).all():
         await eng.remove_post(db, tenant_id, s.id)
     db.query(StatusPost).filter(StatusPost.campaign_id == c.id).update({"campaign_id": None}, synchronize_session=False)   # posted ones stay in the list
+    keys = [str(ph["key"]) for ph in (c.photos or []) if isinstance(ph, dict) and ph.get("key")]
     db.delete(c)
     db.commit()
+    if keys:
+        used = {k for (k,) in db.query(StatusPost.bg_key).filter(StatusPost.tenant_id == tenant_id, StatusPost.bg_key.in_(keys)).all()}
+        await eng._drop_files(*[k for k in keys if k not in used])
 
 
 async def rewrite_post(db: Session, tenant: Tenant, post_id: str, instruction: str = "") -> StatusPost:
@@ -295,12 +362,26 @@ async def _context(db: Session, c: StatusCampaign) -> tuple[Tenant, OutreachProf
     return tenant, db.get(OutreachProfile, c.tenant_id) or OutreachProfile(tenant_id=c.tenant_id), eng.get_profile(db, c.tenant_id)
 
 
+def _picture_of(slot: dict[str, Any], photos: list[dict[str, str]] | None) -> dict[str, str] | None:
+    pi = slot.get("pi")
+    return photos[pi] if isinstance(pi, int) and photos and 0 <= pi < len(photos) else None
+
+
+def _with_notes(slots: list[dict[str, Any]], photos: list[dict[str, str]] | None) -> list[dict[str, Any]]:
+    """The slots as the AI sees them: a slot that carries one of the owner's own pictures says so (and what the owner wrote about it)."""
+    out = []
+    for s in slots:
+        ph = _picture_of(s, photos)
+        out.append({**s, "picture": ph["note"] or "(no description)"} if ph else s)
+    return out
+
+
 async def _plan(db: Session, cid: str) -> None:
     c = db.get(StatusCampaign, cid)
     assert c is not None
     tenant, op, sp = await _context(db, c)
     slots = (c.plan or {}).get("slots", [])
-    out = await ai.plan_campaign(op, op.company_name or tenant.name, brief=c.brief, goal=c.goal, slots=slots, language=c.language, offers=sp.offers,
+    out = await ai.plan_campaign(op, op.company_name or tenant.name, brief=c.brief, goal=c.goal, slots=_with_notes(slots, c.photos), language=c.language, offers=sp.offers,
                                  recent=eng.recent_headlines(db, c.tenant_id), answers=c.answers or None, offers_allowed=offers_allowed(sp.offers, c.brief))
     eng.bump_usage(db, c.tenant_id, eng.tz_of(db, c.tenant_id), copies=1)
     db.refresh(c)
@@ -326,6 +407,11 @@ async def _write_all(db: Session, cid: str) -> None:
     c.generated = len(slots) - len(todo)
     db.commit()
     allow = offers_allowed(sp.offers, c.brief)
+    visuals: dict[int, str] = {}      # post number -> "image" | "video": what AI Creativity makes for it (every other post is a free designed card)
+    if c.style in ("ai", "aivid"):
+        vp = cre.plan_visuals(db, tenant, sp, len(todo), c.style)
+        visuals = {**{todo[i - 1]["n"]: "video" for i in vp["video"]}, **{todo[i - 1]["n"]: "image" for i in vp["image"]}}
+        eng._notify(db, tenant.id, "info", "AI Creativity plan", vp["why"][:300])
     for i in range(0, len(todo), BATCH):
         db.refresh(c)
         if c.state != "generating":      # cancelled meanwhile
@@ -333,16 +419,36 @@ async def _write_all(db: Session, cid: str) -> None:
         c.claimed_at = datetime.now(timezone.utc)   # heartbeat: another worker must not take over while we are alive
         db.commit()
         batch = todo[i:i + BATCH]
-        items = await ai.write_campaign_items(op, op.company_name or tenant.name, items=[{"n": s["n"], "day": s["day"], "theme": s["theme"], "angle": s["angle"]} for s in batch],
+        items = await ai.write_campaign_items(op, op.company_name or tenant.name, items=[{"n": s["n"], "day": s["day"], "theme": s["theme"], "angle": s["angle"],
+                                                                                     **({"picture": ph["note"] or "(no description)"} if (ph := _picture_of(s, c.photos)) else {})} for s in batch],
                                               brief=c.brief, language=c.language, offers=sp.offers, offers_allowed=allow, avoid=eng.recent_headlines(db, c.tenant_id))
         eng.bump_usage(db, c.tenant_id, eng.tz_of(db, c.tenant_id), copies=1)
         for it in items:
             sl = next((s for s in batch if s["n"] == it["n"]), None)
             if not sl or not it["headline"]:
                 continue
-            post = await eng.create_post(db, tenant, {**it, "mode": "campaign", "kind": "image", "template": eng.pick_template(it, sp), "prompt": sl["angle"], "image_prompt": it.get("imagePrompt", ""),
-                                                      "cta": it["cta"] or (sp.button_text if sp.button_link else ""), "btn_link": sp.button_link},
-                                         style="ai" if c.style == "ai" else "card", campaign_id=c.id, plan_theme=sl["theme"], plan_day=sl["day"])
+            fields = {**it, "mode": "campaign", "kind": "image", "template": eng.pick_template(it, sp), "prompt": sl["angle"], "image_prompt": it.get("imagePrompt", ""),
+                      "cta": it["cta"] or (sp.button_text if sp.button_link else ""), "btn_link": sp.button_link}
+            post: StatusPost | None
+            mine = _picture_of(sl, c.photos)
+            if mine:    # the owner's own picture: shown as it is (text in the caption), or with the headline drawn on it
+                eng.rds.set(f"status:upload:{c.tenant_id}:{mine['key']}", "1", ex=3600)   # it was checked when the campaign was created; this lets the post use it
+                post = await eng.create_post(db, tenant, {**fields, "plain": not c.photo_text}, style="own", bg_upload=mine["key"], campaign_id=c.id, plan_theme=sl["theme"], plan_day=sl["day"])
+            else:
+                kind = visuals.get(sl["n"], "card")
+                post = None
+                beat = asyncio.create_task(_keepalive(c.id)) if kind != "card" else None      # a picture or a clip takes a while: tell the other workers we are alive
+                try:
+                    if kind == "video":
+                        post = await cre.create_video_post(db, tenant, sp, fields, campaign_id=c.id, plan_theme=sl["theme"], plan_day=sl["day"])
+                        kind = "image" if post is None else kind                               # the video could not be made: a picture instead
+                    if post is None:
+                        post = await eng.create_post(db, tenant, fields, style="ai" if kind == "image" else "card", campaign_id=c.id, plan_theme=sl["theme"], plan_day=sl["day"],
+                                                     daily_limit=False)
+                finally:
+                    if beat is not None:
+                        beat.cancel()
+            assert post is not None
             post.scheduled_at = datetime.fromisoformat(sl["at"])
             c.generated += 1
             db.commit()
@@ -383,7 +489,7 @@ def calendar(db: Session, tenant_id: str, month: str) -> dict[str, Any]:
     hi = (datetime(y + (m == 12), 1 if m == 12 else m + 1, 1, tzinfo=timezone.utc)) + timedelta(hours=36)
     rows = db.query(StatusPost).filter(StatusPost.tenant_id == tenant_id, StatusPost.state != "cancelled",
                                        ((StatusPost.scheduled_at >= lo) & (StatusPost.scheduled_at <= hi)) | ((StatusPost.posted_at >= lo) & (StatusPost.posted_at <= hi))).all()
-    items = [{"id": s.id, "state": s.state, "at": eng.iso(_when(s)), "date": eng.local_date(_when(s), tz).isoformat(), "headline": s.headline,
+    items = [{"id": s.id, "state": s.state, "at": eng.iso(_when(s)), "date": eng.local_date(_when(s), tz).isoformat(), "headline": s.headline or s.caption[:40] or ("(picture)" if s.bg_key or s.image_key else "(text)"),
               "theme": s.plan_theme or ("auto" if s.auto else "manual"), "campaignId": s.campaign_id, "hasImage": bool(s.image_key), "error": s.error} for s in rows]
     return {"month": month, "items": sorted([i for i in items if str(i["date"]).startswith(month)], key=lambda i: str(i["at"] or ""))}
 

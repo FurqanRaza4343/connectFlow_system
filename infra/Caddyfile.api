@@ -1,0 +1,50 @@
+# Caddy for the API host ONLY (split hosting: the React app, the admin app and the website are static sites on Netlify).
+# Caddy gets and renews the TLS certificate for {$API_HOST} by itself (Let's Encrypt); DNS A record api.<domain> -> the VM's public IP must exist first.
+{
+	servers {
+		max_header_size 1MB
+	}
+}
+
+{$API_HOST} {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+	encode zstd gzip
+
+	# /internal/* (gateway -> api) is intentionally NOT routed: it only exists on the private Docker network.
+	# Media library uploads: the ONLY route that accepts a large body.
+	handle /api/assets* {
+		request_body {
+			max_size 25MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	handle /api/* {
+		request_body {
+			max_size 6MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	# public API (Bearer keys, server-to-server): small JSON bodies only
+	handle /v1/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	# Stripe/other webhooks live under /api/*. Everything else: nothing to see here.
+	handle {
+		respond "ConnectFlow API" 404
+	}
+}

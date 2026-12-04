@@ -9,12 +9,15 @@ import Base from '../layouts/Base.astro';
   </div>
   <section style="padding-top:24px">
     <div class="wrap">
-      <form class="form" action="mailto:hello@connectflow.example" method="post" enctype="text/plain">
-        <label>Name<input name="name" required autocomplete="name" /></label>
-        <label>Work email<input name="email" type="email" required autocomplete="email" /></label>
-        <label>How can we help?<textarea name="message" rows="5" required></textarea></label>
+      <!-- Netlify Forms: the submission is stored by Netlify and e-mailed to the owner (the notification is set on the site). `bot-field` is a hidden trap for spam bots. -->
+      <form class="form" name="contact" method="POST" action="/thanks/" data-netlify="true" netlify-honeypot="bot-field">
+        <input type="hidden" name="form-name" value="contact" />
+        <p style="display:none"><label>Do not fill this in: <input name="bot-field" tabindex="-1" autocomplete="off" /></label></p>
+        <label>Name<input name="name" required autocomplete="name" maxlength="120" /></label>
+        <label>Work email<input name="email" type="email" required autocomplete="email" maxlength="200" /></label>
+        <label>How can we help?<textarea name="message" rows="5" required maxlength="4000"></textarea></label>
         <button class="btn btn-primary" type="submit">Send message</button>
-        <p class="note">This form opens your email app. Placeholder address: replace it with the real support inbox before launch.</p>
+        <p class="note">We use your name and email only to reply to this message.</p>
       </form>
     </div>
   </section>

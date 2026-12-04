@@ -196,9 +196,12 @@ async def main() -> None:
     from .assets_sweep import assets_loop
     from .reaper import reaper_loop
     from .status_worker import campaign_loop, status_loop
+    from .groupsend import groupsend_loop
+    from .gcampaign import gcampaign_loop
+    from .agent_jobs import agent_jobs_loop
     from .retention import retention_loop
 
-    loops = [("webhooks", webhook_loop), ("outreach", outreach_run), ("reaper", reaper_loop), ("retention", retention_loop), ("heartbeat", heartbeat_loop), ("billing", billing_loop), ("status", status_loop), ("campaigns", campaign_loop), ("assets", assets_loop)]
+    loops = [("webhooks", webhook_loop), ("outreach", outreach_run), ("reaper", reaper_loop), ("retention", retention_loop), ("heartbeat", heartbeat_loop), ("billing", billing_loop), ("status", status_loop), ("campaigns", campaign_loop), ("assets", assets_loop), ("groupsend", groupsend_loop), ("gcampaigns", gcampaign_loop), ("agentjobs", agent_jobs_loop)]
     await asyncio.gather(*(_supervise(name, fn) for name, fn in loops))
 
 

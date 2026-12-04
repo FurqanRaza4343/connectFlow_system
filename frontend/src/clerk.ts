@@ -1,9 +1,11 @@
+import { apiUrl, CREDENTIALS } from './api';
+
 /** Small helpers that do NOT pull the Clerk SDK into the main bundle (it is loaded lazily by components/ClerkLogin). */
 export type AuthConfig = { google: boolean; turnstileSiteKey?: string; clerkPublishableKey?: string; legacyLogin?: boolean };
 
 let cached: Promise<AuthConfig> | null = null;
 export function authConfig(): Promise<AuthConfig> {
-  cached ??= fetch('/api/auth/config', { credentials: 'same-origin' }).then((r) => r.json() as Promise<AuthConfig>).catch(() => ({ google: false }) as AuthConfig);
+  cached ??= fetch(apiUrl('/api/auth/config'), { credentials: CREDENTIALS }).then((r) => r.json() as Promise<AuthConfig>).catch(() => ({ google: false }) as AuthConfig);
   return cached;
 }
 

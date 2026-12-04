@@ -1,26 +1,56 @@
 import { useState } from 'react';
 import { api } from '../../api';
 import {
-  Campaign, Capabilities, clock, errText, fmtDay, FREQ, Notify, PLAN_WORDS, perDayFor, StatusData, THEME_NAME, themeColor, tomorrowIn, useElapsed, WRITE_WORDS,
+  Campaign, Capabilities, clock, dayTimes, errText, fitWindow, fmtDay, FREQ, Notify, PLAN_WORDS, perDayFor, Pic, SHARP_W, shrinkPhoto, StatusData, THEME_NAME, themeColor, tomorrowIn, useElapsed, WRITE_WORDS,
 } from './shared';
 
 type Draft = { brief: string; goal: string; days: string; freq: string; windowFrom: string; windowTo: string; startDate: string; language: string; style: string; name: string };
+const MAX_PICS = 60;
 
 export function CampaignForm({ data, canEdit, notify, onCreated }: { data: StatusData; canEdit: boolean; notify: Notify; onCreated: (c: Campaign) => void }) {
   const cap = data.capabilities;
   const allowed = cap.plan.campaigns;
-  const [v, setV] = useState<Draft>({ brief: '', goal: 'awareness', days: '14', freq: 'i24', windowFrom: '10:00', windowTo: '21:00', startDate: tomorrowIn(cap.timezone), language: data.profile.language || 'English', style: 'card', name: '' });
+  const [v, setV] = useState<Draft>({ brief: '', goal: 'awareness', days: '14', freq: 'i24', windowFrom: '10:00', windowTo: '21:00', startDate: tomorrowIn(cap.timezone), language: data.profile.language || 'English', style: cap.aiImages && data.profile.image_style !== 'card' ? (data.profile.creativity_video && cap.creativity.videosAllowed ? 'aivid' : 'ai') : 'card', name: '' });
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof Draft, x: string) => setV((s) => ({ ...s, [k]: x }));
+  const [pics, setPics] = useState<Pic[]>([]);
+  const [fill, setFill] = useState(true);          // the posts without a picture of their own become free designed cards
+  const [photoText, setPhotoText] = useState(false);
+  const [uploading, setUploading] = useState('');
+  const set = (k: keyof Draft, x: string) => setV((s) => (k === 'freq' ? { ...s, freq: x, ...(() => { const w = fitWindow(x, s.windowFrom, s.windowTo); return { windowFrom: w.from, windowTo: w.to }; })() } : { ...s, [k]: x }));
   const per = perDayFor(v.freq, v.windowFrom, v.windowTo);
   const n = per * Number(v.days);
+  const times = dayTimes(v.freq, v.windowFrom, v.windowTo);
+  const tooMany = pics.length > n;
+
+  async function addPics(files: FileList | null) {
+    const list = Array.from(files ?? []).filter((f) => f.type.startsWith('image/'));
+    if (!list.length) return;
+    const room = Math.min(MAX_PICS, n) - pics.length;
+    if (room <= 0) { notify(`This schedule has only ${n} posts: it cannot use more pictures. Plan more days or posts a day to add more.`, 'bad'); return; }
+    if (list.length > room) notify(`Only ${room} more picture${room === 1 ? '' : 's'} fit${room === 1 ? 's' : ''} in this schedule: the rest were left out.`, 'bad');
+    let done = 0;
+    const added: Pic[] = [];
+    for (const f of list.slice(0, room)) {
+      setUploading(`Uploading ${++done} of ${Math.min(list.length, room)}…`);
+      try {
+        const { data: url, thumb, w, h } = await shrinkPhoto(f);
+        const r = await api<{ file: string }>('/api/status/upload', 'POST', { data_url: url });
+        added.push({ key: r.file, thumb, note: '', w, h });
+      } catch (e) { notify(`${f.name}: ${errText(e)}`, 'bad'); }
+    }
+    setUploading('');
+    if (added.length) setPics((x) => [...x, ...added]);
+  }
 
   async function plan() {
     if (!v.brief.trim()) { notify('Describe what the campaign should promote', 'bad'); return; }
     if (!per) { notify('The latest post time must be after the earliest', 'bad'); return; }
+    if (tooMany) { notify(`You added ${pics.length} pictures but this schedule has only ${n} posts: remove ${pics.length - n}.`, 'bad'); return; }
+    if (!fill && !pics.length) { notify('Add at least one picture, or let the other posts be free designed cards', 'bad'); return; }
     setBusy(true);
     try {
-      const body: Record<string, unknown> = { brief: v.brief, goal: v.goal, days: Number(v.days), window_from: v.windowFrom, window_to: v.windowTo, start_date: v.startDate, language: v.language, style: v.style, name: v.name };
+      const body: Record<string, unknown> = { brief: v.brief, goal: v.goal, days: Number(v.days), window_from: v.windowFrom, window_to: v.windowTo, start_date: v.startDate, language: v.language, style: v.style, name: v.name,
+        photos: pics.map((p) => ({ key: p.key, note: p.note })), fill_cards: fill, photo_text: photoText };
       if (v.freq.startsWith('i')) body.interval_hours = Number(v.freq.slice(1)); else body.per_day = Number(v.freq.slice(1));
       const r = await api<{ campaign: Campaign }>('/api/status/campaigns', 'POST', body);
       onCreated(r.campaign);
@@ -45,16 +75,64 @@ export function CampaignForm({ data, canEdit, notify, onCreated }: { data: Statu
           </div>
           <div className="st-cols">
             <label>Language<select value={v.language} onChange={(e) => set('language', e.target.value)}>{['English', 'Roman Urdu', 'Urdu'].map((l) => <option key={l}>{l}</option>)}</select></label>
-            <label>Pictures<select value={v.style} onChange={(e) => set('style', e.target.value)}><option value="card">Designed cards (free)</option><option value="ai" disabled={!cap.aiImages}>{cap.aiImages ? 'AI pictures (uses your image quota)' : 'AI pictures are not set up yet'}</option></select></label>
+            <label>Pictures
+              <select value={v.style} onChange={(e) => set('style', e.target.value)}>
+                <option value="card">Designed cards (free)</option>
+                <option value="ai" disabled={!cap.aiImages}>{cap.aiImages ? 'AI Creativity: AI pictures (GlobalGPT)' : 'AI pictures are not set up yet'}</option>
+                <option value="aivid" disabled={!cap.aiImages || !cap.creativity.videosAllowed}>{cap.aiImages ? (cap.creativity.videosAllowed ? 'AI Creativity: pictures and short videos' : 'AI pictures and videos (turn videos on in Brand kit)') : 'AI videos are not set up yet'}</option>
+              </select>
+              {v.style !== 'card' && <small className="muted">The AI decides how many pictures{v.style === 'aivid' ? ' and videos' : ''} your plan and credits allow ({cap.creativity.creditsLeft} credits left this month); the other posts become free designed cards.</small>}
+            </label>
             <label>Name (optional)<input maxLength={80} value={v.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. November chatbot push" /></label>
           </div>
           <p className="muted st-small">
-            {!per ? <span className="st-bad">The latest post time must be after the earliest.</span> : <>≈ <b>{n} posts</b> ({per} a day for {v.days} days).</>}
+            {!per ? <span className="st-bad">The latest post time must be after the earliest.</span> : <>≈ <b>{n} posts</b> ({per} a day{times.length ? `, at ${times.join(' and ')}` : ''} for {v.days} days).</>}
             {per > 3 && <span className="st-warn"> More than 3 a day can feel spammy to your contacts.</span>}
             {n > 150 && <span className="st-bad"> Too many: the limit is 150.</span>}
             {per > cap.plan.postsPerDay && <span className="st-warn"> Your plan allows {cap.plan.postsPerDay} posts a day.</span>}
           </p>
-          <div className="row end"><button type="button" className="primary" disabled={busy} onClick={plan}>{busy ? 'Starting…' : 'Plan with AI'}</button></div>
+
+          <div className="st-pics">
+            <b>Your own pictures <small className="muted">(optional)</small></b>
+            <p className="muted st-small" style={{ margin: 0 }}>
+              Every post needs a picture. You do not have to add {n || 'them all'}: add the ones you have (up to {Math.min(MAX_PICS, n) || 0}) and they are spread over the whole schedule. The other posts become free designed cards made by the app.
+            </p>
+            <div className="st-picgrid">
+              {pics.map((p, i) => (
+                <div key={p.key} className="st-pic">
+                  <img src={p.thumb} alt={`Picture ${i + 1}`} />
+                  <small className={p.w < SHARP_W ? 'st-warn' : 'muted'} title={p.w < SHARP_W ? 'A small picture looks a little soft when it fills the Status. A picture at least 1080 px wide is sharp.' : ''}>{p.w}×{p.h} px{p.w < SHARP_W ? ' · small' : ''}</small>
+                  <button type="button" className="x" aria-label={`Remove picture ${i + 1}`} onClick={() => setPics((x) => x.filter((y) => y.key !== p.key))}>×</button>
+                  <input value={p.note} maxLength={80} placeholder="What is in it? (optional)" aria-label={`What picture ${i + 1} shows`} onChange={(e) => setPics((x) => x.map((y) => (y.key === p.key ? { ...y, note: e.target.value } : y)))} />
+                </div>
+              ))}
+              <label className={`st-picadd${uploading || pics.length >= Math.min(MAX_PICS, n) ? ' off' : ''}`}>
+                <span>{uploading || '+ Add pictures'}</span>
+                <input type="file" accept="image/*" multiple hidden disabled={!!uploading || pics.length >= Math.min(MAX_PICS, n)} onChange={(e) => { addPics(e.target.files); e.target.value = ''; }} />
+              </label>
+            </div>
+            {tooMany && <p className="st-bad st-small" style={{ margin: 0 }}>You added {pics.length} pictures but this schedule has only {n} posts: remove {pics.length - n}, or plan more days.</p>}
+            {pics.length > 0 && (
+              <p className="st-small" style={{ margin: 0 }}>
+                {fill
+                  ? <><b>{pics.length}</b> of your pictures + <b>{Math.max(0, n - pics.length)}</b> free designed cards = <b>{n}</b> posts.</>
+                  : <><b>{pics.length}</b> posts, one for each picture (spread over {v.days} days).</>}
+              </p>
+            )}
+            <label className="switch-row">
+              <span><b>Fill the other posts with free designed cards</b><small className="muted">{fill ? 'On: the app makes a designed card (colours, your logo, your text) for every post that has no picture of yours.' : 'Off: only the days that have one of your pictures are posted.'}</small></span>
+              <input type="checkbox" role="switch" checked={fill} onChange={(e) => setFill(e.target.checked)} />
+            </label>
+            {pics.length > 0 && (
+              <label className="switch-row">
+                <span><b>Write the headline on my pictures</b><small className="muted">{photoText ? 'On: a short headline is drawn over your picture.' : 'Off: your picture is posted as it is and the text goes in the caption below it.'}</small></span>
+                <input type="checkbox" role="switch" checked={photoText} onChange={(e) => setPhotoText(e.target.checked)} />
+              </label>
+            )}
+            <small className="muted">The AI cannot see your pictures. If you write a few words about each one (“our new shop front”, “chatbot demo screen”), it writes a caption that fits it.</small>
+          </div>
+
+          <div className="row end"><button type="button" className="primary" disabled={busy || !!uploading || tooMany} onClick={plan}>{busy ? 'Starting…' : 'Plan with AI'}</button></div>
           <small className="muted">The AI decides the themes and writes everything from your company data. It asks a question only if it truly cannot plan without it. Nothing is posted until you press <b>Approve all</b>.</small>
         </div>
       </fieldset>
@@ -108,11 +186,17 @@ export function CampaignPanel({ c, cap, canEdit, notify, onChanged, onNew, onGon
 
   const head = (
     <div className="row between st-gap">
-      <div><b>{c.name}</b> <span className={`st-chip cs-${c.state}`}>{c.state}</span><br /><small className="muted">{c.days} days · {c.total} posts · up to {c.maxPerDay} a day · {c.language}</small></div>
+      <div><b>{c.name}</b> <span className={`st-chip cs-${c.state}`}>{c.state}</span><br /><small className="muted">{c.days} days · {c.total} posts · up to {c.maxPerDay} a day · {c.language}{c.ownPictures ? ` · ${c.ownPictures} of your pictures${c.fillCards && c.total > c.ownPictures ? ` + ${c.total - c.ownPictures} designed cards` : ''}` : ''}</small></div>
       <button type="button" onClick={onNew} disabled={!canEdit}>New campaign</button>
     </div>
   );
-  const dry = cap.dryRun && <div className="st-note amber">Dry run is ON: approved posts will NOT reach WhatsApp. It is the “dry run” switch in your <b>Outreach → Setup</b> settings; turn it off there when you are ready.</div>;
+  const dry = cap.dryRun && (
+    <div className="st-note amber">
+      <b>Nothing is being posted: Dry run is ON.</b> Dry run only <i>pretends</i>. When a post reaches its time it is NOT sent to WhatsApp: it goes back to a draft (it keeps its day on the calendar) and says so.
+      To go live, turn the switch off in <a href="#outreach/setup"><b>Outreach → Setup → Safety → Dry-run</b></a> and press Save. That switch also lets Outreach messages go out, so turn it off only when you are ready for both.
+      A post that was missed while dry run was on is not sent late by itself: open it in the calendar and press <b>Post now</b>, or choose a new time.
+    </div>
+  );
   const err = c.error && <div className="st-note red">{c.error}</div>;
   const first = c.slots[0], last = c.slots[c.slots.length - 1];
 
@@ -133,7 +217,7 @@ export function CampaignPanel({ c, cap, canEdit, notify, onChanged, onNew, onGon
     case 'planned':
       body = (<>{err}<div className="st-note green"><b>Roadmap ready.</b> {c.summary}<div className="st-gap"><ThemeChips c={c} /></div></div>
         <div className="table-wrap st-road"><table><thead><tr><th>#</th><th>When</th><th>Theme</th><th>What it says</th></tr></thead><tbody>
-          {c.slots.map((s) => <tr key={s.n}><td>{s.n}</td><td>{fmtDay(s.at, tz)} {s.time}</td><td><span className="st-chip" style={{ borderLeft: `4px solid ${themeColor(s.theme)}` }}>{THEME_NAME[s.theme] ?? (s.theme || '…')}</span></td><td className="st-wrap">{s.angle}</td></tr>)}
+          {c.slots.map((s) => <tr key={s.n}><td>{s.n}</td><td>{fmtDay(s.at, tz)} {s.time}</td><td><span className="st-chip" style={{ borderLeft: `4px solid ${themeColor(s.theme)}` }}>{THEME_NAME[s.theme] ?? (s.theme || '…')}</span></td><td className="st-wrap">{typeof s.pi === 'number' && <span title="Posted with one of your own pictures">📷 </span>}{s.angle}</td></tr>)}
         </tbody></table></div>
         <div className="st-actions">
           <button className="primary" disabled={dis} onClick={() => call('gen', '/generate', 'POST', undefined, () => 'Writing started: this takes a minute or two')}>Write all {c.total} posts</button>

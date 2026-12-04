@@ -6,6 +6,7 @@ import '../onboarding.css';
 type PlanId = 'trial' | 'starter' | 'growth';
 type Plan = { id: PlanId; name: string; priceUsd: number; pricePkr: number; maxInstances: number; maxMsgsDay: number; maxMembers: number; aiCallsDay: number };
 type Info = {
+  currentPlan?: string;
   needed: boolean; stripe: boolean; trialDays: number; plans: Plan[];
   prefill: { name: string; business: string; website: string; country: string; about: string; phone: string; email: string };
 };
@@ -42,6 +43,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     api<Info>('/api/onboarding').then((i) => {
       setInfo(i);
+      if (i.currentPlan && i.currentPlan !== 'trial') setPlan(i.currentPlan as PlanId);      // given by the administrator (or already paid): kept as it is
       setF({ name: i.prefill.name, business: i.prefill.business, website: i.prefill.website, country: i.prefill.country, about: i.prefill.about, phone: i.prefill.phone });
     }).catch((e: any) => setLoadErr(e.message));
   }, []);
@@ -119,7 +121,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             </div>
           )}
 
-          {step === 1 && (
+          {step === 1 && info?.currentPlan && info.currentPlan !== 'trial' && (
+            <div className="ob-step">
+              <h1>Your plan</h1>
+              <p className="muted ob-sub">This workspace is on the <b>{plans.find((p) => p.id === info.currentPlan)?.name ?? info.currentPlan}</b> plan, set by the administrator. Nothing to choose or pay here.</p>
+            </div>
+          )}
+
+          {step === 1 && !(info?.currentPlan && info.currentPlan !== 'trial') && (
             <div className="ob-step">
               <h1>Choose a plan</h1>
               <p className="muted ob-sub">Start free, upgrade whenever you like. Paid plans open Stripe's secure card page at the end. Nothing is charged before that.</p>
@@ -150,7 +159,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               <p className="muted ob-sub">All optional. The AI uses this to write messages that sound like you.</p>
               <div className="ob-form">
                 <div className="ob-two">
-                  <label>Your name<input value={f.name} onChange={set('name')} autoComplete="name" autoFocus /></label>
+                  <label>Name your messages are signed with <small className="muted">(for example Sara)</small><input value={f.name} onChange={set('name')} autoComplete="name" autoFocus /></label>
                   <label>Business name<input value={f.business} onChange={set('business')} autoComplete="organization" /></label>
                 </div>
                 <div className="ob-two">

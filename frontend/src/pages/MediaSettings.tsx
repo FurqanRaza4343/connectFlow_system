@@ -26,7 +26,6 @@ export function normMedia(m: any): MediaCfg {
 export function mediaProblem(m: MediaCfg): string {
   if (m.firstMessage.mode === 'image' && !m.firstMessage.assetIds.length) return 'Choose the picture for the first message, or set “First message” to Off.';
   if (m.firstMessage.mode === 'link' && !m.firstMessage.assetIds.length) return 'Choose the link for the first message, or set “First message” to Off.';
-  if (m.replies.enabled && !m.replies.allowTags.length) return 'Pick at least one tag the AI may attach for, or turn “AI replies may attach files” off.';
   return '';
 }
 
@@ -145,19 +144,19 @@ export function MediaSettings({ value, onChange, canEdit, go, followupsOn }: { v
 
       <div className="stack">
         <label className="switch-row">
-          <span><b>AI replies may attach files</b><small className="muted">When a lead asks “tell me about yourself” or about pricing, the AI can add a matching file or link from your library. It never invents links, and replies still wait for you unless auto-reply is on.</small></span>
+          <span><b>AI replies may use templates and attach files</b><small className="muted">When a customer asks for something you prepared (services, address and location, a brochure, a price list), the AI sends it together with its answer: the text, pictures, PDFs and links. Tell it <b>when</b> to use each file or template under Assets (the “When should the AI send this?” box and the Templates tab). It never invents links, and Outreach replies still wait for you unless auto-reply is on. The chat AI uses the same templates and files.</small></span>
           <input type="checkbox" role="switch" checked={value.replies.enabled} disabled={!canEdit || empty || !lib} onChange={(e) => set({ replies: { ...value.replies, enabled: e.target.checked } })} />
         </label>
         {value.replies.enabled && (
           <div className="stack">
-            <small className="muted">Files with these tags may be attached:</small>
+            <small className="muted">Files that have a “when to send” prompt are always available to the AI. Files with these tags are available too:</small>
             <div className="att-strip" role="group" aria-label="Tags the AI may attach for">
               {allTags.map((t) => {
                 const on = value.replies.allowTags.includes(t);
                 return <button key={t} type="button" className={`tagchip${on ? ' on' : ''}`} aria-pressed={on} disabled={!canEdit} onClick={() => set({ replies: { ...value.replies, allowTags: on ? value.replies.allowTags.filter((x) => x !== t) : [...value.replies.allowTags, t] } })}>{t}<small>{tagCount(t)}</small></button>;
               })}
             </div>
-            {!libTags.length && <small className="muted">None of your files has a tag yet. Add tags (like “services” or “pricing”) in the Assets tab so the AI knows which file fits.</small>}
+            {!libTags.length && <small className="muted">None of your files has a tag yet. That is fine if you wrote a “when to send” prompt for them or made templates in the Assets tab.</small>}
           </div>
         )}
       </div>
@@ -165,7 +164,7 @@ export function MediaSettings({ value, onChange, canEdit, go, followupsOn }: { v
       <div className="panel2 safe-note">
         <b><KindIcon kind="document" size={15} /> How we keep your number safe</b>
         <ul>
-          <li>A new number sends <b>no media for its first 3 days</b>.</li>
+          <li>A new number sends <b>no media in first messages and follow-ups for its first 3 days</b> (a reply to someone who wrote to you first may carry files from day one).</li>
           <li>While a number is warming up, at most about <b>30% of its messages</b> carry media.</li>
           <li>A first contact is <b>one message</b>, never a burst of pictures.</li>
           <li>Daily caps, active hours and STOP requests always apply.</li>

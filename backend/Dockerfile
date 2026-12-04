@@ -2,7 +2,8 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /srv
 # fonts for the WhatsApp Status cards: DejaVu (Latin) and Noto (Urdu / Arabic script)
-RUN apt-get update && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-noto-core && rm -rf /var/lib/apt/lists/*
+# ffmpeg: the Status agent joins the scenes of an AI video and puts the logo and a closing card on it (app/video_compose.py)
+RUN apt-get update && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-noto-core ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY alembic.ini .

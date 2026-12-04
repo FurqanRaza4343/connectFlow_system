@@ -2,12 +2,15 @@ import base64
 
 from typing import Any
 
-from pydantic import field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://connectflow:connectflow@postgres:5432/connectflow"
+    # SQLAlchemy pool PER PROCESS (api and worker each have one). A small managed Postgres (e.g. Azure B1ms) allows few connections: lower these there.
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
     redis_url: str = "redis://redis:6379/0"
     jwt_secret: str  # required: long random string
     cookie_secure: bool = False  # set true behind HTTPS
@@ -28,6 +31,11 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
     public_app_url: str = "http://app.connectflow.localhost:8080"  # where users reach the app (used for the OAuth redirect URI)
+    # Split hosting: the React app/admin live on their own origins (e.g. Netlify) and call this API on another subdomain.
+    # cors_origins = comma list of EXACT origins (scheme://host[:port], no path) allowed to call the cookie API, e.g. https://app.example.com,https://admin.example.com
+    # Empty = single-origin mode (Caddy serves the app and /api on one host): no CORS, same-origin CSRF check only.
+    cors_origins: str = ""
+    public_api_url: str = ""  # where THIS API is reached from the internet (OAuth callback). Empty = PUBLIC_APP_URL (single-origin mode)
 
     # Outgoing email (Mailpit locally; a real SMTP provider in production)
     resend_api_key: str = ""  # if set, email goes through Resend's HTTPS API instead of SMTP
@@ -45,6 +53,26 @@ class Settings(BaseSettings):
     ai_base_url: str = "https://api.deepseek.com"
     ai_model: str = "deepseek-v4-pro"
     searxng_url: str = ""
+    # GlobalGPT (glbgpt.com) makes the pictures and videos of the Status "AI Creativity" (the platform's own key, see app/glbgpt.py). Empty key = the feature shows "not set up yet".
+    glbgpt_api_key: str = Field("", validation_alias=AliasChoices("glbgpt_api_key", "glbpt_api_key"))   # the common misspelling GLBPT_API_KEY is accepted too
+    glbgpt_base_url: str = "https://api.glbgpt.com/v1"
+    glbgpt_image_model: str = "gpt-image-2.6"      # 9:16 picture, 87 credits, excellent quality (gpt-image-2.5 costs 320)
+    glbgpt_video_model: str = "kling-v3"
+    glbgpt_video_resolution: str = "720p"
+    glbgpt_image_credits: int = 90         # what one picture is counted as when GlobalGPT does not say (gpt-image-2.6 estimates 87; the real cost of each task is read from GlobalGPT)
+    glbgpt_video_credits: int = 700        # what one 5 s clip is counted as when GlobalGPT does not say (kling-v3 720p: 3 s = 500, 5 s = 700)
+    pexels_api_key: str = ""               # optional: free photos of Pexels (https://www.pexels.com/api/) for the Status agent's "picture from the web"; empty = only Openverse (no key needed)
+    ffmpeg_bin: str = "ffmpeg"             # joins the scenes of an AI story video and adds the logo and the closing card (the backend image installs ffmpeg)
+    glbgpt_image_wait_s: int = 240
+    glbgpt_video_wait_s: int = 600
+    # Agents (MCP): ChatGPT / Claude / Hermes connect to /mcp and sign in through our OAuth server (see app/oauth, app/routers/oauth.py, mcp_server/)
+    mcp_enabled: bool = False              # the OAuth server and the agent door answer 404 until this is on
+    oauth_signing_key_b64: str = ""        # base64 of a PEM EC P-256 private key (the access tokens are ES256 JWTs); generate with `python -m app.oauth.keys`
+    oauth_key_id: str = "k1"
+    agent_assertion_secret: str = ""       # shared by api and mcp: the short signed note the mcp service sends with every call it makes for a user
+    mcp_signup_mode: str = "invite"        # invite = a workspace needs an invite code (admin panel) before agents may use it; public = any workspace
+    oauth_access_ttl_s: int = 1800
+    oauth_refresh_ttl_days: int = 30
     # Dev/test switches (default off): deterministic AI text, and a sender that marks messages sent without calling the gateway
     ai_fake: bool = False
     outreach_fake_send: bool = False
@@ -64,6 +92,15 @@ class Settings(BaseSettings):
     ai_price_cached_per_m: float = 0.0
     ai_model_fast: str = ""                # optional cheaper model for extraction/classification-like calls (pick_website, extract_facts, follow-ups); empty = AI_MODEL
     ai_knowledge_max_chars: int = 8000     # the knowledge base is sent with EVERY call: cap what is injected (the profile still stores up to 20000)
+    # A second text-AI provider that takes over when the main one refuses the platform's account (HTTP 401/402/403: key revoked, balance used up). Empty model = no fallback.
+    # Base URL and key default to GlobalGPT's (GLBGPT_API_KEY, an OpenAI-compatible chat API), so one extra setting is enough: AI_FALLBACK_MODEL=deepseek-v4.1-flash
+    # SenseNova (SenseTime, OpenAI-compatible gateway; free public beta at the time of writing) as a provider between the main one and the fallback. Empty key = not used. The key is read from SENSENOVA_API_KEY (the misspelling SENSONOVA_API_KEY is accepted too).
+    sensenova_api_key: str = Field("", validation_alias=AliasChoices("sensenova_api_key", "sensonova_api_key"))
+    sensenova_base_url: str = "https://token.sensenova.ai/v1"      # the INTERNATIONAL gateway (keys made at platform.sensenova.ai); keys from the China platform need https://token.sensenova.cn/v1
+    sensenova_model: str = "sensenova-6.8-flash"                   # also available: sensenova-6.8-flash-lite (text + image in, text out); sensenova-u1.6-lite makes pictures
+    ai_fallback_model: str = ""
+    ai_fallback_base_url: str = ""
+    ai_fallback_api_key: str = ""
 
     # Stripe billing. Leave STRIPE_SECRET_KEY empty to keep the manual upgrade-request flow.
     stripe_secret_key: str = ""
@@ -89,6 +126,12 @@ class Settings(BaseSettings):
     assets_dir: str = "/data/assets"
     cloudinary_url: str = ""
     cloudinary_api_base: str = "https://api.cloudinary.com/v1_1"   # tests point this at a fake server
+
+    # Group sends (message several WhatsApp groups of a number): conservative because mass posting is what gets numbers banned
+    group_send_max_groups: int = 10        # groups per job
+    chat_ai_daily_max: int = 100           # AI auto-replies per number per UTC day (the plan's daily message quota and the workspace's AI allowance apply too)
+    group_send_daily_max: int = 30        # group messages per number per UTC day (WhatsApp's own warm-up caps on a young number are lower and still apply)
+    group_send_gap_min_floor: int = 20     # the smallest allowed minimum gap between two groups, in seconds
 
     # Signup abuse controls
     disposable_email_allow: str = ""       # comma separated domains that are allowed even though they are on the disposable list
@@ -126,6 +169,11 @@ class Settings(BaseSettings):
                     ok = False
                 if not ok:
                     raise ValueError(f"{name.upper()} is not a valid Fernet key (urlsafe base64 of 32 bytes)")
+        for o in self.cors_origin_list:
+            if not o.startswith(("http://", "https://")) or o.count("/") != 2 or "*" in o:
+                raise ValueError(f"CORS_ORIGINS entry {o!r} must be an exact origin like https://app.example.com (no path, no wildcard)")
+            if self.cookie_secure and not o.startswith("https://"):
+                raise ValueError("CORS_ORIGINS must be https:// in production")
         if self.storage_backend not in ("local", "cloudinary"):
             raise ValueError("STORAGE_BACKEND must be local or cloudinary")
         if self.storage_backend == "cloudinary" and not self.cloudinary_url.startswith("cloudinary://"):
@@ -133,6 +181,10 @@ class Settings(BaseSettings):
         if bool(self.turnstile_site_key) != bool(self.turnstile_secret_key):
             raise ValueError("Set both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY, or neither")
         return self
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
 
     class Config:
         env_file = ".env"

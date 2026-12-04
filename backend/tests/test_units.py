@@ -206,7 +206,7 @@ def test_crawler_allows_public_http():
 def test_retention_rules_cutoffs_and_scope():
     rules = retention.plan_rules(NOW)
     tables = {r["table"] for r in rules}
-    assert tables == {"webhook_deliveries", "notifications", "audit_log", "usage_events", "drafts", "batches", "ai_usage_daily", "security_events"}
+    assert tables == {"webhook_deliveries", "notifications", "audit_log", "usage_events", "drafts", "batches", "ai_usage_daily", "security_events", "wa_messages", "ai_chat_log", "group_sends"}   # wa_messages = the opt-in chat copy; group_sends = finished send jobs
     assert not tables & {"messages", "leads", "instances", "tenants", "users"}      # customer data is never pruned
     for r in rules:
         assert r["cutoff"] < NOW and ":cutoff" in r["where"]
@@ -310,6 +310,31 @@ def test_alert_preview_is_cut_to_140():
 def test_origin_allowed(origin, host, ok):
     from app.deps import origin_allowed
     assert origin_allowed(origin, host) is ok
+
+
+@pytest.mark.parametrize("origin,ok", [
+    ("https://app.example.com", True),          # exact allowlisted origin (split hosting)
+    ("https://app.example.com/", True),         # trailing slash tolerated
+    ("https://ADMIN.example.com", True),        # case-insensitive host
+    ("https://evil.example.com", False),
+    ("https://app.example.com.evil.io", False),  # suffix trick
+    ("http://app.example.com", False),          # wrong scheme
+    ("https://example.com", False),             # the marketing site is not allowed to call the cookie API
+    ("null", False),
+])
+def test_origin_allowlist_split_hosting(monkeypatch, origin, ok):
+    from app import deps
+    monkeypatch.setattr(deps.settings, "cors_origins", "https://app.example.com,https://admin.example.com")
+    assert deps.origin_allowed(origin, "api.example.com") is ok
+
+
+def test_cors_origins_validation(monkeypatch):
+    from app.config import Settings
+    base = {"jwt_secret": "x" * 40, "openwa_webhook_secret": "y" * 40}
+    assert Settings(**base, cors_origins="https://app.example.com, https://admin.example.com/").cors_origin_list == ["https://app.example.com", "https://admin.example.com"]
+    for bad in ("*", "https://*.example.com", "https://app.example.com/path", "app.example.com"):
+        with pytest.raises(ValueError):
+            Settings(**base, cors_origins=bad)
 
 
 @pytest.mark.parametrize("text", ["STOP", "  stop  ", "Stop!", "UNSUBSCRIBE", "please stop messaging me", "Don't contact me again"])

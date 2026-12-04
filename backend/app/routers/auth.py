@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..deps import Ctx, csrf_guard, current_ctx, rds
+from ..deps import WS_COOKIE, Ctx, csrf_guard, current_ctx, pick_membership, rds, set_workspace_cookie, user_memberships, wanted_workspaces
 from datetime import datetime, timezone
 
 from ..mailer import layout, send_email
@@ -54,13 +54,25 @@ def _set_cookie(resp: Response, user_id: str, scope: str = "") -> None:
                     max_age=int(hours * 3600), path="/")
 
 
+def _workspaces(ctx: Ctx) -> list[dict]:
+    """The workspaces this user belongs to (for the switcher at the top of the app): id, name, role, brand colour, and which one is active."""
+    from sqlalchemy.orm import object_session
+    db = object_session(ctx.user)
+    if db is None:
+        return []
+    rows = db.query(Membership, Tenant).join(Tenant, Tenant.id == Membership.tenant_id).filter(Membership.user_id == ctx.user.id).order_by(Tenant.created_at, Membership.id).all()
+    open_to_all = settings.mcp_signup_mode == "public" or bool(ctx.user.is_platform_admin)      # same rule as routers.oauth.agents_allowed: the consent page asks for an invite code only when this is false
+    return [{"id": t.id, "name": t.name, "role": m.role, "color": t.brand_color, "active": bool(ctx.tenant and ctx.tenant.id == t.id), "suspended": t.status != "active", "agentsEnabled": open_to_all or bool(t.agents_enabled)} for m, t in rows]
+
+
 def _me(ctx: Ctx) -> dict:
     t = ctx.tenant
     return {
+        "workspaces": _workspaces(ctx), "canCreateWorkspace": bool(ctx.user.is_platform_admin),
         "user": {"id": ctx.user.id, "email": ctx.user.email, "name": ctx.user.name, "isPlatformAdmin": ctx.user.is_platform_admin, "avatar": ctx.user.avatar_url, "emailVerified": bool(ctx.user.email_verified_at), "mfaEnabled": bool(ctx.user.totp_enabled_at)},
         "tenant": ({"id": t.id, "name": t.name, "status": t.status,
                     "plan": {"id": t.plan.id, "name": t.plan.name, "maxInstances": t.plan.max_instances, "maxMsgsDay": t.plan.max_msgs_day, "maxMembers": t.plan.max_members},
-                    "brand": {"color": t.brand_color, "sidebar": t.sidebar_color, "page": t.page_color, "logo": t.logo_data},
+                    "brand": {"color": t.brand_color, "sidebar": t.sidebar_color, "page": t.page_color, "logo": t.logo_data, "useName": bool(t.brand_use_name)},
                     "website": t.website_url} if t else None),
         "role": ctx.role,
         "trial": access.trial_state(t),
@@ -145,6 +157,14 @@ async def clerk_exchange(body: ClerkIn, request: Request, response: Response, db
             db.flush()
             db.add(Membership(user_id=user.id, tenant_id=t.id, role="owner"))
             db.add(AuditLog(tenant_id=t.id, user_id=user.id, action="signup.clerk", detail=email))
+    elif body.invite:       # an account that already has a workspace opened an invitation link: it joins that workspace too and lands in it
+        now = datetime.now(timezone.utc)
+        inv = db.query(Invite).filter(Invite.token_hash == digest(body.invite)).first()
+        if inv and not inv.accepted_at and inv.expires_at >= now and inv.email == email and not db.query(Membership).filter(Membership.user_id == user.id, Membership.tenant_id == inv.tenant_id).first():
+            db.add(Membership(user_id=user.id, tenant_id=inv.tenant_id, role=inv.role))
+            inv.accepted_at = now
+            db.add(AuditLog(tenant_id=inv.tenant_id, user_id=user.id, action="team.join", detail=email))
+            set_workspace_cookie(response, inv.tenant_id)
     db.commit()
     return finish_login(db, user, request, response) | {"created": created}
 
@@ -170,8 +190,9 @@ async def signup(body: SignupIn, request: Request, response: Response, db: Sessi
     return _me(Ctx(user=user, tenant=db.get(Tenant, tenant.id), role="owner"))
 
 
-def membership_ctx(db: Session, user: User) -> Ctx:
-    m = db.query(Membership).filter(Membership.user_id == user.id).order_by(Membership.id).first()
+def membership_ctx(db: Session, user: User, request: Request | None = None) -> Ctx:
+    rows = user_memberships(db, user.id)
+    m = pick_membership(rows, *(wanted_workspaces(request) if request is not None else ()))
     return Ctx(user=user, tenant=db.get(Tenant, m.tenant_id) if m else None, role=m.role if m else "")
 
 
@@ -179,7 +200,7 @@ def finish_login(db: Session, user: User, request: Request, response: Response, 
     """Everything that happens once a user is fully authenticated: session cookie, timestamps, audit entry, the /me payload."""
     _set_cookie(response, user.id)
     user.last_login_at = user.last_seen_at = datetime.now(timezone.utc)
-    ctx = membership_ctx(db, user)
+    ctx = membership_ctx(db, user, request)
     db.add(AuditLog(tenant_id=ctx.tenant.id if ctx.tenant else None, user_id=user.id, action="login",
                     detail=f"{_client_ip(request)} · {(request.headers.get('user-agent') or '')[:120]}{' · 2fa' if second_factor else ''}"))
     db.commit()
@@ -216,6 +237,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 @router.post("/logout")
 def logout(response: Response, _: None = Depends(csrf_guard)) -> dict[str, Any]:
     response.delete_cookie(COOKIE, path="/")
+    response.delete_cookie(WS_COOKIE, path="/")
     return {"ok": True}
 
 

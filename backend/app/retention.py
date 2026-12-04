@@ -39,6 +39,10 @@ def plan_rules(now: datetime) -> list[dict]:
         {"table": "security_events", "where": "at < :cutoff", "cutoff": months_ago(now, ops.retention_security_months)},
         {"table": "drafts", "where": "status IN ('sent','discarded') AND created_at < :cutoff", "cutoff": d(ops.retention_draft_days)},
         {"table": "batches", "where": "started_at < :cutoff", "cutoff": months_ago(now, ops.retention_batch_months)},
+        # Chats & groups: the copy of chat messages is operational, not customer data: it expires. A finished group-send job (its items cascade) follows the batch rule.
+        {"table": "wa_messages", "where": "created_at < :cutoff", "cutoff": d(ops.retention_chatlog_days)},
+        {"table": "ai_chat_log", "where": "created_at < :cutoff", "cutoff": d(ops.retention_chatlog_days)},
+        {"table": "group_sends", "where": "status IN ('done','cancelled') AND created_at < :cutoff", "cutoff": months_ago(now, ops.retention_batch_months)},
         # shrink big JSON bodies early; the delivery row itself (status, attempts, response) stays until the 30-day rule
         {"table": "webhook_deliveries", "kind": "blank_payload", "where": "status IN ('success','failed') AND payload <> '' AND created_at < :cutoff", "cutoff": d(ops.retention_webhook_payload_days)},
     ]

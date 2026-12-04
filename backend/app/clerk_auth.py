@@ -71,9 +71,9 @@ async def fetch_identity(clerk_id: str) -> dict[str, Any]:
     u = r.json()
     primary = u.get("primary_email_address_id")
     email = ""
-    for e in u.get("email_addresses") or []:
-        if e.get("id") == primary and (e.get("verification") or {}).get("status") == "verified":
-            email = str(e.get("email_address") or "").strip().lower()
+    for em in u.get("email_addresses") or []:
+        if em.get("id") == primary and (em.get("verification") or {}).get("status") == "verified":
+            email = str(em.get("email_address") or "").strip().lower()
     if not email:
         raise HTTPException(403, "Your email address is not verified yet.")
     name = " ".join(x for x in (u.get("first_name"), u.get("last_name")) if x).strip()

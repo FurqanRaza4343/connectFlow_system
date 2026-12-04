@@ -343,12 +343,13 @@ class ProfileIn(BaseModel):
     notify_email: bool = True
     notify_extra_emails: str = Field(default="", max_length=600)
     notify_digest: bool = False
+    system_instruction: str | None = Field(default=None, max_length=2000)  # the owner's own rules for the AI (Setup > System instruction); omitted = unchanged
     media: dict | None = None  # {firstMessage:{mode,assetIds}, followup1:{assetIds}, followup2:{assetIds}, replies:{enabled,allowTags}}; omitted = unchanged
 
 
 def _prof_out(p: OutreachProfile) -> dict:
     return {k: getattr(p, k) for k in ("company_name", "sender_name", "website", "offer", "tone", "knowledge", "default_country", "timezone", "active_from", "active_to", "daily_limit", "require_approval",
-                                    "auto_run", "batch_size", "interval_hours", "delay_min", "delay_max", "dry_run", "auto_reply", "hold_pricing", "followups_enabled", "followup_day1", "followup_day2", "fallback_template", "notify_email", "notify_extra_emails", "notify_digest")} | {"media": assetlib.normalize_media(p.media)}
+                                    "auto_run", "batch_size", "interval_hours", "delay_min", "delay_max", "dry_run", "auto_reply", "hold_pricing", "followups_enabled", "followup_day1", "followup_day2", "fallback_template", "notify_email", "notify_extra_emails", "notify_digest", "system_instruction")} | {"media": assetlib.normalize_media(p.media)}
 
 
 @router.get("/outreach/profile")
@@ -382,9 +383,13 @@ def put_profile(body: ProfileIn, ctx: TCtx = Depends(need_role("admin")), db: Se
     p = _profile(db, ctx.tenant.id)
     new_media = assetlib.validate_media_config(db, ctx.tenant.id, body.media) if body.media is not None else None
     for k, v in body.model_dump(exclude={"media"}).items():
+        if v is None and k == "system_instruction":
+            continue
         setattr(p, k, v.upper() if k == "default_country" else ", ".join(extras) if k == "notify_extra_emails" else v)
     if new_media is not None:
         p.media = new_media
+    if body.system_instruction is not None:
+        p.system_instruction = body.system_instruction.strip()
     db.add(AuditLog(tenant_id=ctx.tenant.id, user_id=ctx.user.id, action="outreach.profile", detail="updated"))
     db.commit()
     return _prof_out(p)

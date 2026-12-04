@@ -38,6 +38,8 @@ id_ed25519*
 legacy/
 # Third-party clones kept for reference only (own .git, 30+ MB)
 vendor/
+# Private notes about the owner's own VPS (contains its IP)
+docs/VPS_*.md
 # Encrypted/plain backups and database dumps
 backups/
 /backups/
@@ -63,6 +65,18 @@ logs/
 qr/
 *.qr.png
 
+# Real lead lists exported for testing (real phone numbers = personal data). Test fixtures live in backend/tests/e2e/fixtures.
+samples/
+*.xlsx
+*.xls
+# Generated media (the app makes these at runtime; they live in the media library / object storage, not in git)
+*.mp4
+*.mov
+*.webm
+*.mp3
+*.wav
+*.m4a
+
 # ---------- build output, caches, dependencies ----------
 node_modules/
 dist/
@@ -79,6 +93,11 @@ __pycache__/
 .mypy_cache/
 .venv/
 venv/
+venv*/
+.hypothesis/
+.coverage
+.eslintcache
+*.tsbuildinfo
 *.egg-info/
 
 # ---------- installers, binaries ----------
@@ -102,3 +121,7 @@ screenshots/
 *.screenshot.png
 tmp/
 temp/
+
+# Local Netlify folder
+.netlify
+examples/

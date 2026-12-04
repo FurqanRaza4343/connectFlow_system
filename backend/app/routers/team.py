@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from .. import abuse, mfa
 from ..config import settings
 from ..db import get_db
-from ..deps import Ctx, ROLE_RANK, csrf_guard, need_role, TCtx
+from ..deps import Ctx, ROLE_RANK, csrf_guard, need_role, set_workspace_cookie, TCtx
 from ..mailer import layout, send_email
 from ..models import AuditLog, Invite, Membership, Tenant, User
 from ..security import hash_password
@@ -135,8 +135,8 @@ def accept(body: AcceptIn, response: Response, db: Session = Depends(get_db), _:
     i = _live_invite(db, body.token)
     user = db.query(User).filter(User.email == i.email).first()
     if user:
-        if db.query(Membership).filter(Membership.user_id == user.id).first():
-            raise HTTPException(409, "This email already belongs to a workspace. (An account can be in one workspace for now.)")
+        if db.query(Membership).filter(Membership.user_id == user.id, Membership.tenant_id == i.tenant_id).first():
+            raise HTTPException(409, "This email is already in that workspace.")      # (an account may be in several workspaces: it just joins this one too)
     else:
         if len(body.password) < 10:
             raise HTTPException(422, "Choose a password with at least 10 characters")
@@ -153,5 +153,6 @@ def accept(body: AcceptIn, response: Response, db: Session = Depends(get_db), _:
         token, _jti = mfa.issue_mfa_token(user.id)
         return {"mfaRequired": True, "mfaToken": token, "joined": True}
     _set_cookie(response, user.id)
+    set_workspace_cookie(response, i.tenant_id)          # the workspace just joined is the one that opens
     from ..deps import Ctx as _Ctx
     return _me(_Ctx(user=user, tenant=db.get(Tenant, i.tenant_id), role=i.role))

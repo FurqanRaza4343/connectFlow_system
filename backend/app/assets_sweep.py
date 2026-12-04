@@ -12,10 +12,23 @@ from . import storage
 from .config import settings
 from .db import SessionLocal
 from .locks import leader
-from .models import Asset, AssetVariant, StatusPost
+from .models import Asset, AssetVariant, StatusCampaign, StatusPost
 
 log = logging.getLogger("assets")
 MIN_AGE = 3600
+
+
+def known_keys(db: Session) -> set[str]:
+    """Every stored file that something still refers to (library assets, thumbnails, variants, WhatsApp Status pictures, the own pictures of a campaign)."""
+    known: set[str] = set()
+    for key, thumb in db.query(Asset.storage_key, Asset.thumb_key).filter(Asset.storage_backend == "local").all():
+        known.update(k for k in (key, thumb) if k)
+    known.update(k for (k,) in db.query(AssetVariant.storage_key).filter(AssetVariant.storage_backend == "local").all() if k)
+    for img, bg in db.query(StatusPost.image_key, StatusPost.bg_key).filter((StatusPost.image_key != "") | (StatusPost.bg_key != "")).all():
+        known.update(k for k in (img, bg) if k)   # WhatsApp Status pictures live in the same storage but are not library assets
+    for (photos,) in db.query(StatusCampaign.photos).filter(StatusCampaign.state.notin_(("cancelled", "done"))).all():
+        known.update(str(ph["key"]) for ph in (photos or []) if isinstance(ph, dict) and ph.get("key"))   # the owner's own pictures of a campaign whose posts are not written yet
+    return known
 
 
 async def sweep_once(db: Session) -> dict[str, int]:
@@ -25,13 +38,7 @@ async def sweep_once(db: Session) -> dict[str, int]:
     db.commit()
     orphans = 0
     if settings.storage_backend == "local" or db.query(Asset.id).filter(Asset.storage_backend == "local").first():
-        known: set[str] = set()
-        for key, thumb in db.query(Asset.storage_key, Asset.thumb_key).filter(Asset.storage_backend == "local").all():
-            known.update(k for k in (key, thumb) if k)
-        known.update(k for (k,) in db.query(AssetVariant.storage_key).filter(AssetVariant.storage_backend == "local").all() if k)
-        for img, bg in db.query(StatusPost.image_key, StatusPost.bg_key).filter((StatusPost.image_key != "") | (StatusPost.bg_key != "")).all():
-            known.update(k for k in (img, bg) if k)   # WhatsApp Status pictures live in the same storage but are not library assets
-        orphans = await storage.get_storage("local").sweep_orphans(known, MIN_AGE)
+        orphans = await storage.get_storage("local").sweep_orphans(known_keys(db), MIN_AGE)
     return {"reservations": int(stale), "variantReservations": int(stale_v), "orphanFiles": orphans}
 
 

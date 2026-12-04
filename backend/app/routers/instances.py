@@ -11,7 +11,7 @@ import redis
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from .. import access, wa_client as wa
+from .. import access, chatlog, wa_client as wa
 from ..config_ops import ops
 from ..db import get_db
 from ..deps import Ctx, need_role, require_verified, TCtx
@@ -67,7 +67,8 @@ async def _refresh(db: Session, inst: Instance) -> None:
     except wa.WAError:
         return  # keep last known status; the webhook / next poll will fix it
     inst.status = str(s.get("status") or inst.status)
-    inst.phone = str(s.get("phone") or inst.phone or "")
+    if s.get("phone"):
+        chatlog.note_phone(db, inst, str(s["phone"]))  # also wipes the stored chats when a DIFFERENT WhatsApp account was linked here
     db.commit()
 
 
@@ -111,6 +112,7 @@ async def create_instance(body: CreateIn, ctx: TCtx = Depends(need_role("admin")
         s = await wa.create_session(name)
         inst.openwa_id = str(s.get("id"))
         await wa.add_webhook(inst.openwa_id)
+        inst.sent_webhook = True  # a new session is registered for every event, incl. message.sent
         await wa.start_session(inst.openwa_id)
         inst.status = "initializing"
         db.add(AuditLog(tenant_id=ctx.tenant.id, user_id=ctx.user.id, action="instance.create", detail=inst.label))

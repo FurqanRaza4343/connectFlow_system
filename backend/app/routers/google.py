@@ -31,7 +31,7 @@ TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 
 
 def _redirect_uri() -> str:
-    return f"{settings.public_app_url.rstrip('/')}/api/auth/google/callback"
+    return f"{(settings.public_api_url or settings.public_app_url).rstrip('/')}/api/auth/google/callback"
 
 
 def _back(error: str | None = None, mode: str = "login") -> RedirectResponse:

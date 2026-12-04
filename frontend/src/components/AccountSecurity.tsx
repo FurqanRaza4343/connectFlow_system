@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, apiUrl, CREDENTIALS, workspaceHeaders } from '../api';
 import { CUSTOMER_CLS, MfaEnrol } from './Mfa';
 
 type Status = { enabled: boolean; recoveryCodesLeft: number; adminRequired: boolean };
@@ -81,7 +81,7 @@ export function DataCard() {
   async function download() {
     setErr(''); setMsg(''); setBusy(true);
     try {
-      const res = await fetch('/api/account/export', { credentials: 'same-origin', headers: { 'X-Requested-With': 'ConnectFlow' } });
+      const res = await fetch(apiUrl('/api/account/export'), { credentials: CREDENTIALS, headers: { 'X-Requested-With': 'ConnectFlow', ...workspaceHeaders() } });
       if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error((j as any).detail || `Error ${res.status}`); }
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement('a'); a.href = url; a.download = `connectflow-export-${new Date().toISOString().slice(0, 10)}.zip`; a.click(); URL.revokeObjectURL(url);

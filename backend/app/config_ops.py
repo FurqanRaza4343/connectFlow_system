@@ -32,6 +32,7 @@ class OpsSettings(BaseSettings):
     retention_security_months: int = 13
     retention_draft_days: int = 180
     retention_batch_months: int = 12
+    retention_chatlog_days: int = 90      # the copy of all chats (wa_messages) kept for the Chats & groups page; group-send jobs follow retention_batch_months
     retention_batch_size: int = 5000
 
     # ---- observability

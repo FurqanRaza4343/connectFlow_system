@@ -72,6 +72,19 @@ def clear_logo(ctx: TCtx = Depends(need_role("admin")), db: Session = Depends(ge
     db.commit()
 
 
+class NameModeIn(BaseModel):
+    use_name: bool = Field(alias="useName")
+
+
+@router.put("/branding/name-mode")
+def set_name_mode(body: NameModeIn, ctx: TCtx = Depends(need_role("admin")), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Tick = the sidebar and the browser tab show the workspace name; untick = the ConnectFlow brand (the logo, when one is uploaded, always wins in the sidebar)."""
+    ctx.tenant.brand_use_name = body.use_name
+    db.add(AuditLog(tenant_id=ctx.tenant.id, user_id=ctx.user.id, action="branding.name_mode", detail="name" if body.use_name else "connectflow"))
+    db.commit()
+    return {"useName": ctx.tenant.brand_use_name}
+
+
 @router.patch("/workspace")
 def rename(body: NameIn, ctx: TCtx = Depends(need_role("admin")), db: Session = Depends(get_db)) -> dict[str, Any]:
     ctx.tenant.name = body.name.strip()

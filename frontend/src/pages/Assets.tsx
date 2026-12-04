@@ -2,7 +2,7 @@ import { DragEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } fr
 import { api, Me } from '../api';
 import { Modal } from '../components/Modal';
 import {
-  ACCEPT, Asset, AssetKind, AssetList, AssetUsage, KIND_LABEL, KindIcon, Lightbox, TagEditor, Thumb,
+  ACCEPT, Asset, AssetKind, AssetList, AssetUsage, KIND_LABEL, KindIcon, Lightbox, ReplyTemplate, TagEditor, Thumb,
   assetFile, fmtBytes, hostOf, precheck, uploadAsset,
 } from '../components/media';
 
@@ -20,7 +20,7 @@ function Meter({ label, text, pct }: { label: string; text: string; pct: number 
   );
 }
 
-export function Assets({ me, go }: { me: Me; go: (hash: string) => void }) {
+function AssetFiles({ me, go }: { me: Me; go: (hash: string) => void }) {
   const canEdit = ['owner', 'admin', 'operator'].includes(me.role);
   const [data, setData] = useState<AssetList | null>(null);
   const [err, setErr] = useState('');
@@ -97,7 +97,7 @@ export function Assets({ me, go }: { me: Me; go: (hash: string) => void }) {
 
   return (
     <div className="stack">
-      <p className="muted" style={{ margin: 0 }}>Upload the pictures, brochure and links your messages can carry. Pick which ones go out in <b>Setup → Media</b>; the AI only ever attaches files from this list.</p>
+      <p className="muted" style={{ margin: 0 }}>Upload the pictures, brochure and links your messages can carry. Pick which ones go out in <b>Setup → Media</b>; the AI only ever attaches files from this list. Under <b>Edit</b>, tell the AI <b>when</b> to send each file (for example &ldquo;when the customer asks for our address&rdquo;).</p>
       {err && <div className="err" role="alert">{err} <button className="link" onClick={load}>Try again</button></div>}
 
       {u && (
@@ -160,6 +160,7 @@ export function Assets({ me, go }: { me: Me; go: (hash: string) => void }) {
               <b className="asset-label" title={a.label}>{a.label}</b>
               <small className="muted">{KIND_LABEL[a.kind]} · {a.kind === 'link' ? hostOf(a.linkUrl) : fmtBytes(a.sizeBytes)}{a.variants && a.variants.length > 0 ? ` · ${a.variants.length + 1} versions` : ''}</small>
               {a.tags.length > 0 && <div className="att-strip">{a.tags.map((t) => <span key={t} className="tagchip on static">{t}</span>)}</div>}
+              {a.prompt && <small className="asset-prompt" title={a.prompt}>When: {a.prompt}</small>}
               <small className="muted">{a.usedCount > 0 ? `Used in ${a.usedCount} draft${a.usedCount > 1 ? 's' : ''}` : 'Not used yet'}</small>
               {canEdit && <div className="row" style={{ gap: 6, marginTop: 4 }}><button onClick={() => setEdit(a)}>Edit</button><button className="danger" onClick={() => setDel(a)}>Delete</button></div>}
             </div>
@@ -186,15 +187,17 @@ export function Assets({ me, go }: { me: Me; go: (hash: string) => void }) {
 function EditDialog({ asset, onClose, onSaved }: { asset: Asset; onClose: () => void; onSaved: () => void }) {
   const [label, setLabel] = useState(asset.label);
   const [tags, setTags] = useState(asset.tags);
+  const [prompt, setPrompt] = useState(asset.prompt || '');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   return (
     <Modal title="Edit file" onClose={onClose}>
       <form className="stack" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setErr('');
-        try { await api(`/api/assets/${asset.id}`, 'PATCH', { label: label.trim(), tags }); onSaved(); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+        try { await api(`/api/assets/${asset.id}`, 'PATCH', { label: label.trim(), tags, prompt }); onSaved(); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
       }}>
         <label>Name <small className="muted">shown to you only; it is not sent to customers</small><input value={label} maxLength={120} onChange={(e) => setLabel(e.target.value)} required /></label>
+        <PromptField value={prompt} onChange={setPrompt} />
         <div><small className="muted">Tags help the AI choose the right file for a question (e.g. “pricing” for a price list).</small><TagEditor value={tags} onChange={setTags} /></div>
         {err && <div className="err" role="alert">{err}</div>}
         <div className="row between"><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !label.trim()}>{busy ? 'Saving…' : 'Save'}</button></div>
@@ -223,6 +226,7 @@ function LinkDialog({ onClose, onSaved, defaultTags }: { onClose: () => void; on
   const [url, setUrl] = useState('');
   const [label, setLabel] = useState('');
   const [tags, setTags] = useState(defaultTags);
+  const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const full = /^[a-z][a-z0-9+.-]*:\/\//i.test(url.trim()) ? url.trim() : url.trim() ? `https://${url.trim()}` : '';
@@ -232,15 +236,115 @@ function LinkDialog({ onClose, onSaved, defaultTags }: { onClose: () => void; on
     <Modal title="Add a link" onClose={onClose}>
       <form className="stack" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setErr('');
-        try { await api('/api/assets/link', 'POST', { url: full, label: label.trim(), tags }); onSaved(); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+        try { await api('/api/assets/link', 'POST', { url: full, label: label.trim(), tags, prompt }); onSaved(); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
       }}>
         <label>Web address<input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="yourcompany.com/book" inputMode="url" autoComplete="off" required /></label>
         {url && !valid && <small className="up-err">{/^http:\/\//i.test(url.trim()) ? 'Links must start with https://' : 'That does not look like a web address.'}</small>}
         <label>Name <small className="muted">optional; if empty we read the page title</small><input value={label} maxLength={120} onChange={(e) => setLabel(e.target.value)} placeholder="Booking page" /></label>
+        <PromptField value={prompt} onChange={setPrompt} />
         <div><small className="muted">Tags</small><TagEditor value={tags} onChange={setTags} /></div>
         {err && <div className="err" role="alert">{err}</div>}
         <div className="row between"><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !valid}>{busy ? 'Adding…' : 'Add link'}</button></div>
       </form>
     </Modal>
+  );
+}
+
+const PROMPT_EXAMPLES = ['Send when the customer asks what services we offer', 'Send when they ask for our address, location or how to reach us', 'Send when they want the price list or brochure'];
+
+/** The "when should the AI send this?" box shared by the file, link and template dialogs. */
+function PromptField({ value, onChange, label = 'When should the AI send this?', rows = 2 }: { value: string; onChange: (v: string) => void; label?: string; rows?: number }) {
+  return (
+    <label>{label} <small className="muted">your own words; the AI follows it. Leave empty to use tags only.</small>
+      <textarea rows={rows} value={value} maxLength={500} onChange={(e) => onChange(e.target.value)} placeholder={PROMPT_EXAMPLES[0]} />
+      <small className="muted">Examples: {PROMPT_EXAMPLES.map((x, i) => <button key={i} type="button" className="link" style={{ marginRight: 8 }} onClick={() => onChange(x)}>{x.replace(/^Send when (the customer |they )?/i, '')}</button>)}</small>
+    </label>
+  );
+}
+
+// ---------------------------------------------------------------- templates: a ready-made answer (text + files) the AI sends when a customer asks for it
+function Templates({ me }: { me: Me }) {
+  const canEdit = ['owner', 'admin', 'operator'].includes(me.role);
+  const [items, setItems] = useState<ReplyTemplate[] | null>(null);
+  const [lib, setLib] = useState<Asset[]>([]);
+  const [edit, setEdit] = useState<ReplyTemplate | 'new' | null>(null);
+  const [err, setErr] = useState('');
+  const load = useCallback(() => {
+    api<{ items: ReplyTemplate[] }>('/api/templates').then((r) => { setItems(r.items); setErr(''); }).catch((e) => setErr(e.message));
+    api<AssetList>('/api/assets').then((r) => setLib(r.items)).catch(() => { /* shown by the files tab */ });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const remove = async (t: ReplyTemplate) => { if (!window.confirm(`Delete the template "${t.name}"?`)) return; try { await api(`/api/templates/${t.id}`, 'DELETE'); load(); } catch (e: any) { setErr(e.message); } };
+  const toggle = async (t: ReplyTemplate) => { try { await api(`/api/templates/${t.id}`, 'PUT', { name: t.name, prompt: t.prompt, body: t.body, assetIds: t.assetIds, enabled: !t.enabled }); load(); } catch (e: any) { setErr(e.message); } };
+  return (
+    <div className="stack">
+      <p className="muted" style={{ margin: 0 }}>A <b>template</b> is a ready-made answer: the exact text plus pictures, a PDF or a link from your library. Tell the AI <b>when</b> to use it (for example "the customer asks for our address or location") and it sends the whole thing, text and files together, without rewriting your address or prices. It works in Outreach replies and in the chat AI, once <b>Setup &rarr; Media &rarr; "AI replies may use templates and attach files"</b> is on.</p>
+      {err && <div className="err" role="alert">{err}</div>}
+      <div className="row between"><b>{items ? `${items.length} template${items.length === 1 ? '' : 's'}` : ''}</b>{canEdit && <button className="primary" onClick={() => setEdit('new')}>New template</button>}</div>
+      {!items && !err && <div className="skeleton" style={{ height: 90 }} />}
+      {items && !items.length && <div className="card empty-assets"><b>No templates yet</b><p className="muted">Good first ones: "Office address and location" (text + map picture), "Our services" (text + brochure PDF), "Price list" (PDF), "Booking" (a link).</p></div>}
+      {items?.map((t) => (
+        <div key={t.id} className="card stack" style={{ opacity: t.enabled ? 1 : 0.6 }}>
+          <div className="row between" style={{ gap: 10, flexWrap: 'wrap' }}>
+            <div><b>{t.name}</b> {!t.enabled && <span className="badge">off</span>}<div className="muted" style={{ fontSize: 12.5 }}>Use when: {t.prompt}</div></div>
+            {canEdit && <div className="row" style={{ gap: 6 }}><button onClick={() => toggle(t)}>{t.enabled ? 'Turn off' : 'Turn on'}</button><button onClick={() => setEdit(t)}>Edit</button><button className="danger" onClick={() => remove(t)}>Delete</button></div>}
+          </div>
+          {t.body && <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5, background: 'color-mix(in srgb,var(--text) 5%,transparent)', padding: '8px 10px', borderRadius: 8 }}>{t.body}</div>}
+          {t.assets.length > 0 && <div className="att-strip">{t.assets.map((a) => <span key={a.assetId} className="att" title={a.label}><Thumb kind={a.kind} label={a.label} src={a.thumbUrl || (a.kind === 'image' ? assetFile(a.assetId) : null)} linkUrl={a.linkUrl} /></span>)}</div>}
+        </div>
+      ))}
+      {edit && <TemplateDialog tpl={edit === 'new' ? null : edit} lib={lib} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
+    </div>
+  );
+}
+
+function TemplateDialog({ tpl, lib, onClose, onSaved }: { tpl: ReplyTemplate | null; lib: Asset[]; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(tpl?.name ?? '');
+  const [prompt, setPrompt] = useState(tpl?.prompt ?? '');
+  const [body, setBody] = useState(tpl?.body ?? '');
+  const [ids, setIds] = useState<string[]>(tpl?.assetIds ?? []);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const pick = (id: string) => setIds((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length < 4 ? [...s, id] : s));
+  return (
+    <Modal title={tpl ? 'Edit template' : 'New template'} onClose={onClose} wide>
+      <form className="stack" onSubmit={async (e) => {
+        e.preventDefault(); setBusy(true); setErr('');
+        try {
+          const data = { name: name.trim(), prompt, body, assetIds: ids, enabled: tpl?.enabled ?? true };
+          if (tpl) await api(`/api/templates/${tpl.id}`, 'PUT', data); else await api('/api/templates', 'POST', data);
+          onSaved();
+        } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+      }}>
+        <label>Name <small className="muted">for you only</small><input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Office address and location" required /></label>
+        <PromptField value={prompt} onChange={setPrompt} label="When should the AI use it?" />
+        <label>Text to send <small className="muted">sent exactly as written (up to 1500 characters). Optional if you choose files.</small>
+          <textarea rows={5} value={body} maxLength={1500} onChange={(e) => setBody(e.target.value)} placeholder={'Our office:\nOffice 5, Main Boulevard, Lahore\nMon-Sat 10am-6pm\nMap: https://maps.google.com/...'} /></label>
+        <div><b>Files and links to send with it</b> <small className="muted">up to 4 &middot; {ids.length} chosen</small>
+          {!lib.length ? <p className="muted">Your library is empty. Add files in the Files tab first.</p> : (
+            <div className="pick-grid" role="group" aria-label="Files for this template">
+              {lib.map((a) => { const on = ids.includes(a.id); return (
+                <button key={a.id} type="button" className={`pick${on ? ' on' : ''}`} role="checkbox" aria-checked={on} onClick={() => pick(a.id)}>
+                  <Thumb kind={a.kind} label={a.label} src={a.thumbUrl || (a.kind === 'image' ? assetFile(a.id) : null)} linkUrl={a.linkUrl} />
+                  <span className="pick-l">{a.label}</span><small className="muted">{a.kind === 'link' ? hostOf(a.linkUrl) : `${KIND_LABEL[a.kind]} · ${fmtBytes(a.sizeBytes)}`}</small>
+                  {on && <span className="pick-tick" aria-hidden="true">&#10003;</span>}
+                </button>); })}
+            </div>
+          )}
+        </div>
+        {err && <div className="err" role="alert">{err}</div>}
+        <div className="row between"><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !name.trim() || prompt.trim().length < 8 || (!body.trim() && !ids.length)}>{busy ? 'Saving...' : 'Save template'}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
+export function Assets({ me, go }: { me: Me; go: (hash: string) => void }) {
+  const [tab, setTab] = useState<'files' | 'templates'>('files');
+  return (
+    <div className="stack">
+      <div className="chips" role="group" aria-label="Library"><button className={`chipb${tab === 'files' ? ' on' : ''}`} aria-pressed={tab === 'files'} onClick={() => setTab('files')}>Files</button><button className={`chipb${tab === 'templates' ? ' on' : ''}`} aria-pressed={tab === 'templates'} onClick={() => setTab('templates')}>Templates</button></div>
+      {tab === 'files' ? <AssetFiles me={me} go={go} /> : <Templates me={me} />}
+    </div>
   );
 }

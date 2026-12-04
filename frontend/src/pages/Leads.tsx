@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, Instance, Me, Via, viaText } from '../api';
+import { api, apiUrl, Instance, Me, Via, viaText } from '../api';
 import { Modal } from '../components/Modal';
 import { Attachment, AttachmentStrip } from '../components/media';
 
@@ -78,7 +78,7 @@ export function Leads({ me }: { me: Me }) {
       <div className="row between">
         <div><h3 style={{ margin: 0 }}>Leads</h3><p className="muted" style={{ margin: '4px 0 0' }}>{total} leads · {res?.withNumber ?? 0} with a valid WhatsApp number</p></div>
         <div className="row">
-          <a className="btn-like" href={`/api/leads-export.csv?status=${f.status}&list_id=${f.list}`}>Export CSV</a>
+          <a className="btn-like" href={apiUrl(`/api/leads-export.csv?status=${f.status}&list_id=${f.list}`)}>Export CSV</a>
           {canEdit && <button disabled={!!enr?.running} onClick={() => improve({ all: true })} title="AI scraper: finds the website, reads it, and fills missing emails, phones and social links for every lead not improved yet">{enr?.running ? `Improving ${enr.done}/${enr.total}…` : 'AI improve all'}</button>}
           {canEdit && enr?.running && <button onClick={cancelImprove} title="Stop the queued leads (the one in progress finishes)">Cancel</button>}
           {canEdit && <><button onClick={() => setImp(true)}>Import CSV</button><button className="primary" onClick={() => setEdit({})}>+ Add lead</button></>}

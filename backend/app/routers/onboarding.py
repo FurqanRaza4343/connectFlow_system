@@ -36,7 +36,7 @@ def _prefill(db: Session, ctx: TCtx) -> dict[str, str]:
 
 @router.get("/onboarding")
 def state(ctx: TCtx = Depends(need_role("owner")), db: Session = Depends(get_db)) -> dict[str, Any]:
-    return {"needed": ctx.tenant.onboarded_at is None, "stripe": sb.enabled(), "trialDays": access.TRIAL_DAYS,
+    return {"needed": ctx.tenant.onboarded_at is None, "currentPlan": ctx.tenant.plan_id, "stripe": sb.enabled(), "trialDays": access.TRIAL_DAYS,
             "plans": [_plan(p) for p in db.query(Plan).order_by(Plan.price_usd).all()], "prefill": _prefill(db, ctx)}
 
 
@@ -47,7 +47,8 @@ def _save_details(db: Session, ctx: TCtx, body: OnboardingIn) -> None:
         op = OutreachProfile(tenant_id=t.id)
         db.add(op)
     if body.name.strip():
-        ctx.user.name = body.name.strip()
+        if not ctx.user.name:                  # the account's own name is not overwritten: this field is the name the messages are signed with (a brand may use another one, e.g. "Sara")
+            ctx.user.name = body.name.strip()
         op.sender_name = op.sender_name or body.name.strip()[:80]
     if len(body.business.strip()) >= 2:
         t.name = body.business.strip()

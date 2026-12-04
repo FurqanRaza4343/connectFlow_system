@@ -1,26 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, Me } from '../api';
 import '../status.css';
+import { AgentChat } from '../components/status/AgentChat';
 import { Brand } from '../components/status/Brand';
 import { Composer } from '../components/status/Composer';
 import { Planner } from '../components/status/Planner';
 import { Posts, usePostOps } from '../components/status/Posts';
 import { canEditRole, errText, Post, Seed, StatusData } from '../components/status/shared';
 
-type StatusTab = 'create' | 'planner' | 'brand' | 'posts';
-const TABS: Array<[StatusTab, string]> = [['create', 'Create'], ['planner', 'Planner'], ['brand', 'Brand kit & Autopilot'], ['posts', 'Posts']];
+type StatusTab = 'agent' | 'create' | 'planner' | 'brand' | 'posts';
+const TABS: Array<[StatusTab, string]> = [['agent', '✦ AI Agent'], ['create', 'Create'], ['planner', 'Planner'], ['brand', 'Brand kit & Autopilot'], ['posts', 'Posts']];
 
 /** WhatsApp Status: create a post, plan a campaign, set the brand kit and autopilot, and see every post. */
 export function Status({ me, go }: { me: Me; go: (hash: string) => void }) {
   const [data, setData] = useState<StatusData | null>(null);
   const [err, setErr] = useState('');
-  const [tab, setTab] = useState<StatusTab>('create');
+  const [tab, setTab] = useState<StatusTab>('agent');
   const [seed, setSeed] = useState<Seed>(null);
   const [seedKey, setSeedKey] = useState(0);
+  const [presetWhen, setPresetWhen] = useState('');   // a calendar day the owner clicked "+" on: "YYYY-MM-DDT10:00"
   const [flash, setFlash] = useState<{ text: string; kind: 'ok' | 'bad' } | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout>>();
   const canEdit = canEditRole(me.role);
   const canProfile = ['owner', 'admin'].includes(me.role);
+  const [useBusy, setUseBusy] = useState(false);
 
   const reload = useCallback(() => { api<StatusData>('/api/status').then((d) => { setData(d); setErr(''); }).catch((e) => setErr(errText(e))); }, []);
   useEffect(() => { reload(); }, [reload]);
@@ -37,10 +40,20 @@ export function Status({ me, go }: { me: Me; go: (hash: string) => void }) {
     clearTimeout(flashTimer.current);
     flashTimer.current = setTimeout(() => setFlash(null), kind === 'bad' ? 9000 : 4500);
   }, []);
-  const ops = usePostOps(data?.capabilities ?? { renderer: true, aiImages: false, templates: [], plan: { postsPerDay: 1, autopilot: false, campaigns: false }, dryRun: true, timezone: 'UTC', numberReady: true, audience: 0, fake: false }, notify, reload);
+  const ops = usePostOps(data?.capabilities ?? { renderer: true, aiImages: false, templates: [], plan: { postsPerDay: 1, autopilot: false, campaigns: false, creditsPerMonth: 0, videos: false }, creativity: { available: false, creditsBudget: 0, creditsPlan: 0, creditsUsed: 0, creditsLeft: 0, imagesLeftMonth: 0, imagesLeftToday: 0, videosAllowed: false, imageCredits: 150, videoCredits: 1000 }, dryRun: true, timezone: 'UTC', numbers: [], numberReady: true, audience: 0, contactsFound: 0, fake: false }, notify, reload);
 
-  const load = (p: Post, repost: boolean) => { setSeed({ post: p, repost }); setSeedKey((k) => k + 1); setTab('create'); window.scrollTo({ top: 0, behavior: 'smooth' }); };
-  const composerDone = () => { setSeed(null); setSeedKey((k) => k + 1); reload(); };
+  const useContacts = async () => {
+    setUseBusy(true);
+    try {
+      await api('/api/status/profile', 'PUT', { use_contacts: true });
+      const r = await api<{ found: number; used: number }>('/api/status/contacts/refresh', 'POST');
+      notify(r.found ? `Your Status will now be shown to ${r.used} of your ${r.found} WhatsApp contacts.` : 'No contacts were found on this number.', r.found ? 'ok' : 'bad');
+      reload();
+    } catch (e) { notify(errText(e), 'bad'); } finally { setUseBusy(false); }
+  };
+  const load = (p: Post, repost: boolean) => { setSeed({ post: p, repost }); setPresetWhen(''); setSeedKey((k) => k + 1); setTab('create'); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  const addAt = (date: string) => { setSeed(null); setPresetWhen(`${date}T10:00`); setSeedKey((k) => k + 1); setTab('create'); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  const composerDone = () => { setSeed(null); setPresetWhen(''); setSeedKey((k) => k + 1); reload(); };
 
   if (!data) return <section><h2>WhatsApp Status</h2>{err ? <div className="err">{err} <button onClick={reload}>Try again</button></div> : <div className="skeleton" style={{ height: 160 }} />}</section>;
   const cap = data.capabilities;
@@ -58,7 +71,10 @@ export function Status({ me, go }: { me: Me; go: (hash: string) => void }) {
           <div className="st-note red">No WhatsApp number is connected, so nothing can be posted yet. <button type="button" className="link" onClick={() => go('numbers')}>Connect a number</button></div>
         )}
         {cap.numberReady && cap.audience === 0 && (
-          <div className="st-note amber"><b>Nobody can see a Status yet.</b> A Status is only seen by your contacts: leads you contacted or who replied, plus the numbers in the audience list (Brand kit &amp; Autopilot tab). You have none yet.</div>
+          <div className="st-note amber">
+            <b>Nobody can see a Status yet.</b> A Status is only seen by people on its audience list: leads you contacted or who replied, numbers you add by hand (Brand kit &amp; Autopilot tab), or your own WhatsApp contacts.
+            {canProfile && <div className="st-gap"><button type="button" className="primary" disabled={useBusy} onClick={useContacts}>{useBusy ? 'Reading your contacts…' : 'Use my WhatsApp contacts'}</button> <small className="muted">The same people who normally see your WhatsApp Status (up to 256, the ones you talk to most first). You can switch it off again in Brand kit &amp; Autopilot.</small></div>}
+          </div>
         )}
         {!cap.renderer && <div className="st-note amber">The picture renderer is not available right now, so posts go out as <b>text statuses</b>.</div>}
         <div className="st-note">
@@ -72,8 +88,10 @@ export function Status({ me, go }: { me: Me; go: (hash: string) => void }) {
         {TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}
       </div>
 
-      {tab === 'create' && <Composer key={seedKey} data={data} canEdit={canEdit} seed={seed} notify={notify} onDone={composerDone} />}
-      {tab === 'planner' && <Planner data={data} canEdit={canEdit} notify={notify} reloadData={reload} onEdit={(p) => load(p, false)} onRepost={(p) => load(p, true)} />}
+      {/* the agent stays mounted (only hidden) so a conversation, a running video and a pending plan card survive a visit to another tab */}
+      <div hidden={tab !== 'agent'}><AgentChat data={data} canEdit={canEdit} notify={notify} presetWhen={presetWhen} onOpen={(p) => load(p, false)} /></div>
+      {tab === 'create' && <Composer key={seedKey} data={data} canEdit={canEdit} seed={seed} notify={notify} onDone={composerDone} onOpen={(p) => load(p, false)} presetWhen={presetWhen} />}
+      {tab === 'planner' && <Planner data={data} canEdit={canEdit} notify={notify} reloadData={reload} onEdit={(p) => load(p, false)} onRepost={(p) => load(p, true)} onAddAt={addAt} />}
       {tab === 'brand' && <Brand key={JSON.stringify(data.profile)} data={data} canSave={canProfile} notify={notify} onSaved={reload} goBilling={() => go('billing')} />}
       {tab === 'posts' && <Posts posts={data.posts} cap={cap} canEdit={canEdit} ops={ops} onEdit={(p) => load(p, false)} onRepost={(p) => load(p, true)} />}
     </section>

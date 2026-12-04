@@ -1,0 +1,99 @@
+# INNER Caddy of the ConnectFlow "web" container on the shared Contabo server (plain HTTP, no certificates).
+# It listens only on 127.0.0.1:8180 of the host. The server-wide Caddy (/opt/proxy, host network) terminates HTTPS for
+# cf.<host> and forwards here, so the React app and /api stay on ONE origin (the session cookie is SameSite=Strict).
+# That outer proxy is the only thing that can reach this port, so its X-Forwarded-For (the real visitor address) is trusted
+# and passed on to the API (rate limits, API-key IP rules).
+{
+	servers {
+		max_header_size 1MB
+	}
+	auto_https off
+}
+
+# Every proxied request to the api passes the visitor's address on and loses the two headers only the mcp service may set (the signed "assertion" an AI agent call carries).
+(api_headers) {
+	header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+	header_up -X-Agent-Assertion
+	header_up -X-Agent-Tool
+}
+
+:80 {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+	encode zstd gzip
+
+	# /internal/* (gateway -> api) exists only on the private Docker network: never routed.
+	handle /internal/* {
+		respond "not found" 404
+	}
+	handle /api/assets* {
+		request_body {
+			max_size 25MB
+		}
+		reverse_proxy api:8000 {
+			import api_headers
+		}
+	}
+	handle /api/* {
+		request_body {
+			max_size 6MB
+		}
+		reverse_proxy api:8000 {
+			import api_headers
+		}
+	}
+	handle /v1/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy api:8000 {
+			import api_headers
+		}
+	}
+	# AI agents (MCP): the OAuth server (sign-in, consent, tokens) is in the api, the MCP endpoint itself in the mcp service.
+	handle /oauth/* {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy api:8000 {
+			import api_headers
+		}
+	}
+	handle /.well-known/oauth-authorization-server* {
+		reverse_proxy api:8000 {
+			import api_headers
+		}
+	}
+	handle /.well-known/oauth-protected-resource* {
+		reverse_proxy mcp:8100 {
+			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+		}
+	}
+	handle /mcp* {
+		request_body {
+			max_size 4MB
+		}
+		reverse_proxy mcp:8100 {
+			flush_interval -1
+			transport http {
+				response_header_timeout 120s
+			}
+			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+		}
+	}
+	# any other /.well-known path does not exist (the app's index.html must not answer a discovery request)
+	handle /.well-known/* {
+		respond "not found" 404
+	}
+	# the React apps: customer app at "/", platform admin at /admin.html
+	handle {
+		root * /srv/app
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -1,0 +1,13 @@
+# Netlify: the React apps. Create TWO sites from this repo, both with Base directory = frontend:
+#   site "app"    SITE_KIND=app    -> app.example.com
+#   site "admin"  SITE_KIND=admin  -> admin.example.com
+# Environment variables (Netlify > Site configuration > Environment variables), the same on both sites except SITE_KIND:
+#   VITE_API_BASE = https://api.example.com        (the Azure API; required: the build fails without it)
+#   VITE_SITE_URL = https://example.com            (the marketing site, used by the logo link on the login page)
+# See docs/DEPLOY_AZURE.md.
+[build]
+  command = "npm ci --no-audit --no-fund && npm run build && node scripts/netlify-prep.mjs"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"

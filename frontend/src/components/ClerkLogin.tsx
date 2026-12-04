@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ClerkProvider, SignIn, SignUp, useAuth, useClerk } from '@clerk/react';
-import { errMessage, Me } from '../api';
+import { apiUrl, CREDENTIALS, errMessage, Me } from '../api';
 import { Logo } from './Logo';
 
 type Props = { publishableKey: string; onDone: (m: Me) => void; invite?: string; admin?: boolean };
@@ -21,8 +21,8 @@ function Inner({ onDone, invite, admin }: Omit<Props, 'publishableKey'>) {
     (async () => {
       try {
         const token = await getToken();
-        const res = await fetch('/api/auth/clerk', {
-          method: 'POST', credentials: 'same-origin',
+        const res = await fetch(apiUrl('/api/auth/clerk'), {
+          method: 'POST', credentials: CREDENTIALS,
           headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ConnectFlow', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ invite: invite || '', company: '' }),
         });

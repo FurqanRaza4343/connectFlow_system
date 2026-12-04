@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { api, Me } from '../api';
+import { api, apiUrl, Me } from '../api';
 import { Logo } from '../components/Logo';
 import { GoogleIcon } from '../components/GoogleIcon';
 import { CUSTOMER_CLS, MfaEnrol, MfaStep } from '../components/Mfa';
@@ -81,7 +81,7 @@ export function Login({ onDone }: { onDone: (m: Me) => void }) {
 
           <a
             className={`google-btn${google ? '' : ' disabled'}`}
-            href={google ? `/api/auth/google/start?mode=${mode}` : undefined}
+            href={google ? apiUrl(`/api/auth/google/start?mode=${mode}`) : undefined}
             aria-disabled={!google}
             title={google === false ? 'Google sign-in is not set up on this server yet' : undefined}
             onClick={(e) => { if (!google) { e.preventDefault(); setErr('Google sign-in is not set up on this server yet.'); } }}

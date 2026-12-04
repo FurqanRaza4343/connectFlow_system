@@ -27,6 +27,7 @@ export type PostOps = ReturnType<typeof usePostOps>;
 
 export function Thumb({ p, w = 62 }: { p: Post; w?: number }) {
   const style = { width: w, height: Math.round((w * 16) / 9) };
+  if (p.hasImage && p.kind === 'video') return <video className="st-thumb" style={style} src={imageUrl(p.id, p.postedAt || p.scheduledAt || p.createdAt)} muted playsInline preload="metadata" />;
   return p.hasImage
     ? <img className="st-thumb" style={style} src={imageUrl(p.id, p.postedAt || p.scheduledAt || p.createdAt)} alt="" loading="lazy" />
     : <div className="st-thumb st-thumb-empty" style={style}>text</div>;
@@ -47,7 +48,7 @@ export function Posts({ posts, cap, canEdit, ops, onEdit, onRepost }: { posts: P
               <Thumb p={p} />
               <div className="st-row-main">
                 <div className="st-row-title">
-                  <b>{p.headline || p.caption.slice(0, 60) || '(no title)'}</b>
+                  <b>{p.headline || p.caption.slice(0, 60) || (p.hasImage ? '(picture only)' : '(no title)')}</b>
                   <span className={`st-badge ${p.state}`}>{STATE_LABEL[p.state]}</span>
                   {p.auto && <span className="st-chip">autopilot</span>}
                   {p.campaignId && <span className="st-chip blue">campaign{p.planDay ? ` · day ${p.planDay}` : ''}</span>}

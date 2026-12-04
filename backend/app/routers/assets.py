@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .. import assetlib, media, storage
+from .. import assetlib, gcampaign, media, storage
 from ..db import get_db
 from ..deps import TCtx, need_role, rds
 from ..models import Asset, AssetVariant, AuditLog, Tenant
@@ -119,7 +119,7 @@ def list_assets(ctx: TCtx = Depends(need_role("viewer")), db: Session = Depends(
 
 # ------------------------------------------------------------------ upload a file
 @router.post("", status_code=201, response_model=None)
-async def upload(request: Request, file: UploadFile = File(...), label: str = Form(default=""), tags: str = Form(default=""), ctx: TCtx = Depends(need_role("operator")), db: Session = Depends(get_db)) -> Any:
+async def upload(request: Request, file: UploadFile = File(...), label: str = Form(default=""), tags: str = Form(default=""), prompt: str = Form(default=""), ctx: TCtx = Depends(need_role("operator")), db: Session = Depends(get_db)) -> Any:
     _rate_limit(ctx.tenant.id)
     try:
         data = await _read_upload(request, file)
@@ -131,7 +131,7 @@ async def upload(request: Request, file: UploadFile = File(...), label: str = Fo
     limited = _reserve(db, ctx, size, new_asset=True)
     if limited is not None:
         return limited
-    a = Asset(tenant_id=ctx.tenant.id, kind=found.kind, label=(label.strip() or "Untitled")[:120], tags=media.clean_tags(tags), mime=mime, size_bytes=size,
+    a = Asset(tenant_id=ctx.tenant.id, kind=found.kind, label=(label.strip() or "Untitled")[:120], tags=media.clean_tags(tags), prompt=media.clean_prompt(prompt), mime=mime, size_bytes=size,
               sha256=hashlib.sha256(stored).hexdigest(), storage_backend=storage.get_storage().name, created_by=ctx.user.id)
     db.add(a)
     db.commit()  # the reservation now counts against the plan limits; the lock is released before we wait for the storage provider
@@ -170,6 +170,7 @@ class LinkIn(BaseModel):
     url: str = Field(min_length=8, max_length=500)
     label: str = Field(default="", max_length=120)
     tags: list[str] | str = Field(default_factory=list)
+    prompt: str = Field(default="", max_length=600)
 
 
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
@@ -208,7 +209,7 @@ async def add_link(body: LinkIn, ctx: TCtx = Depends(need_role("operator")), db:
     if limited is not None:
         return limited
     title = await fetch_title(url)
-    a = Asset(tenant_id=ctx.tenant.id, kind="link", label=(body.label.strip() or title or u.hostname or "Link")[:120], tags=media.clean_tags(body.tags), link_url=url, link_title=title,
+    a = Asset(tenant_id=ctx.tenant.id, kind="link", label=(body.label.strip() or title or u.hostname or "Link")[:120], tags=media.clean_tags(body.tags), prompt=media.clean_prompt(body.prompt), link_url=url, link_title=title,
               created_by=ctx.user.id)
     db.add(a)
     db.add(AuditLog(tenant_id=ctx.tenant.id, user_id=ctx.user.id, action="asset.link", detail=(u.hostname or "")[:80]))
@@ -220,6 +221,7 @@ async def add_link(body: LinkIn, ctx: TCtx = Depends(need_role("operator")), db:
 class PatchIn(BaseModel):
     label: str | None = Field(default=None, max_length=120)
     tags: list[str] | str | None = None
+    prompt: str | None = Field(default=None, max_length=600)
 
 
 @router.patch("/{asset_id}")
@@ -229,6 +231,8 @@ def patch(asset_id: str, body: PatchIn, ctx: TCtx = Depends(need_role("operator"
         a.label = body.label.strip()[:120] or a.label
     if body.tags is not None:
         a.tags = media.clean_tags(body.tags)
+    if body.prompt is not None:
+        a.prompt = media.clean_prompt(body.prompt)
     db.commit()
     variants = db.query(AssetVariant).filter(AssetVariant.asset_id == a.id).order_by(AssetVariant.created_at).all()
     return assetlib.asset_out(a, variants, assetlib.used_counts(db, ctx.tenant.id).get(a.id, 0))
@@ -239,7 +243,11 @@ async def delete(asset_id: str, ctx: TCtx = Depends(need_role("operator")), db: 
     a = _own(db, ctx, asset_id)
     if assetlib.attached_to_open_draft(db, a.id):
         raise HTTPException(409, "This item is attached to a message that is waiting for approval or being sent. Send or discard that message first.")
+    using = gcampaign.used_by_campaigns(db, ctx.tenant.id, a.id)
+    if using:
+        raise HTTPException(409, f"This picture is used by the campaign '{using[0]}'" + (f" and {len(using) - 1} more" if len(using) > 1 else "") + ". Change the campaign's post or delete the campaign first.")
     assetlib.forget_in_profile(db, ctx.tenant.id, a.id)
+    assetlib.forget_in_templates(db, ctx.tenant.id, a.id)
     files = await assetlib.delete_files(db, a)  # stored objects first; the rows (variants, draft links) go with the asset
     db.delete(a)
     db.add(AuditLog(tenant_id=ctx.tenant.id, user_id=ctx.user.id, action="asset.delete", detail=a.kind))

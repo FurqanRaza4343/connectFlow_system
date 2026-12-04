@@ -1,0 +1,55 @@
+# Caddy for the VPS pilot: ONE origin serves the React app AND the API, so the session cookie (SameSite=Strict) and the CSRF origin check work
+# without CORS. {$SITE_HOST} is a free sslip.io name (203-0-113-10.sslip.io resolves to 203.0.113.10), or your own domain later:
+# Caddy gets and renews the Let's Encrypt certificate by itself (needs inbound TCP 80 and 443 to reach this container).
+{
+	servers {
+		max_header_size 1MB
+	}
+}
+
+{$SITE_HOST} {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	encode zstd gzip
+
+	# /internal/* (gateway -> api) is intentionally NOT routed: it exists only on the private Docker network.
+	handle /internal/* {
+		respond "not found" 404
+	}
+	handle /api/assets* {
+		request_body {
+			max_size 25MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	handle /api/* {
+		request_body {
+			max_size 6MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	handle /v1/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	# the React apps: customer app at "/", platform admin at /admin.html
+	handle {
+		root * /srv/app
+		try_files {path} /index.html
+		file_server
+	}
+}

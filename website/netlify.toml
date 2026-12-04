@@ -1,0 +1,29 @@
+# Netlify: the marketing website (Astro, static). Site "website" -> example.com, Base directory = website.
+# Environment variables:
+#   PUBLIC_APP_URL  = https://app.example.com     (every "Log in / Start trial" link points here)
+#   PUBLIC_SITE_URL = https://example.com
+# See docs/DEPLOY_AZURE.md.
+[build]
+  command = "npm ci --no-audit --no-fund && npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+
+[[headers]]
+  for = "/_astro/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[redirects]]
+  from = "/*"
+  to = "/404.html"
+  status = 404

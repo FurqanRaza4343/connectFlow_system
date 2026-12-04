@@ -54,6 +54,8 @@ def billing(ctx: TCtx = Depends(need_role("viewer")), db: Session = Depends(get_
 
 def _base_url(request: Request) -> str:
     """Where Stripe sends the browser back to: the host the owner is on (cookies are per host), falling back to PUBLIC_APP_URL."""
+    if settings.cors_origin_list:  # split hosting: the request arrives at the API host, but the owner must come back to the app
+        return settings.public_app_url.rstrip("/")
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
     proto = request.headers.get("x-forwarded-proto") or ("https" if settings.cookie_secure else "http")
     return f"{proto}://{host}" if host else settings.public_app_url.rstrip("/")

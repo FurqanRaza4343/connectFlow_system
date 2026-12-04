@@ -1,16 +1,17 @@
 // Shared building blocks for the Assets library: types, thumbnails, attachment strips, the lightbox, the tag editor and the uploader.
 import { useEffect, useRef, useState } from 'react';
-import { errMessage } from '../api';
+import { apiUrl, errMessage } from '../api';
 import { useDialog } from './Modal';
 
 export type AssetKind = 'image' | 'document' | 'video' | 'link';
 export type Asset = {
-  id: string; kind: AssetKind; label: string; tags: string[]; mime: string; sizeBytes: number;
+  id: string; kind: AssetKind; label: string; tags: string[]; prompt: string; mime: string; sizeBytes: number;
   previewUrl: string | null; thumbUrl: string | null; linkUrl: string | null; usedCount: number; createdAt: string;
   title?: string; variants?: Array<{ id: string; mime: string; sizeBytes: number; previewUrl: string }>;
 };
 export type AssetUsage = { bytes: number; limitBytes: number; count: number; limitCount: number; plan: string };
 export type AssetList = { items: Asset[]; usage: AssetUsage };
+export type ReplyTemplate = { id: string; name: string; prompt: string; body: string; enabled: boolean; assetIds: string[]; assets: Attachment[]; createdAt: string };
 export type Attachment = { assetId: string; kind: AssetKind; label: string; thumbUrl: string | null; linkUrl?: string | null };
 
 export const KIND_LABEL: Record<AssetKind, string> = { image: 'Image', document: 'PDF', video: 'Video', link: 'Link' };
@@ -19,7 +20,7 @@ export const SUGGESTED_TAGS = ['services', 'pricing', 'portfolio', 'trust', 'boo
 export const MAX_BYTES: Record<Exclude<AssetKind, 'link'>, number> = { image: 5 * 1024 * 1024, document: 10 * 1024 * 1024, video: 16 * 1024 * 1024 };
 export const ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf,video/mp4';
 
-export const assetFile = (id: string) => `/api/assets/${id}/file`;
+export const assetFile = (id: string) => apiUrl(`/api/assets/${id}/file`);
 export function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
@@ -65,7 +66,7 @@ export function Thumb({ kind, label, src, linkUrl }: ThumbData) {
   const pic = !!src && !bad && (kind === 'image' || kind === 'video');
   return (
     <div className={`thumb kind-${kind}`}>
-      {pic ? <img src={src!} alt={kind === 'image' ? label : ''} loading="lazy" onError={() => setBad(true)} /> : (
+      {pic ? <img src={apiUrl(src!)} alt={kind === 'image' ? label : ''} loading="lazy" onError={() => setBad(true)} /> : (
         <div className="thumb-tile"><KindIcon kind={kind} size={30} /><span>{kind === 'link' ? hostOf(linkUrl) || 'Link' : KIND_LABEL[kind]}</span></div>
       )}
       {pic && kind === 'video' && <span className="thumb-play" aria-hidden="true">▶</span>}
@@ -177,7 +178,7 @@ export function uploadAsset(file: File, label: string, tags: string[], onProgres
     const fd = new FormData();
     fd.append('file', file); fd.append('label', label); fd.append('tags', tags.join(','));
     const x = new XMLHttpRequest();
-    x.open('POST', '/api/assets');
+    x.open('POST', apiUrl('/api/assets'));
     x.withCredentials = true;
     x.setRequestHeader('X-Requested-With', 'ConnectFlow');
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };

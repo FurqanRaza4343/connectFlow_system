@@ -412,7 +412,8 @@ async def send_draft(db: Session, d: Draft) -> str:
 
     ensure_counters(db, d.tenant_id, p)  # all daily counters exist BEFORE the message row is committed, so the increment afterwards is never skipped
     assets = _draft_assets(db, d)
-    parts, skip_note = plan_parts(d.body, assets, d.kind, media_block_reason(db, inst, p) if any(a.kind in assetlib.FILE_KINDS for a in assets) else "")
+    # The 'young number' media rules protect against unsolicited media. A REPLY answers a person who wrote first, so it may carry the files they asked for from day one.
+    parts, skip_note = plan_parts(d.body, assets, d.kind, media_block_reason(db, inst, p) if (d.kind != "reply" and any(a.kind in assetlib.FILE_KINDS for a in assets)) else "")
 
     try:
         ev = reserve_message(db, d.tenant_id, inst.id, None)
@@ -546,13 +547,10 @@ async def handle_inbound(db: Session, inst: Instance, number: str, text: str, ch
     lead.status, lead.last_reply = "replied", text[:2000]
     db.commit()
     cfg = assetlib.normalize_media(p.media)
-    pool: list[dict[str, Any]] = []
-    if cfg["replies"]["enabled"] and cfg["replies"]["allowTags"]:
-        pool = [{"id": a.id, "label": a.label, "tags": list(a.tags or []), "kind": a.kind} for a in db.query(Asset).filter(Asset.tenant_id == tid).order_by(Asset.created_at).all()
-                if set(cfg["replies"]["allowTags"]).intersection(a.tags or []) and (a.storage_key or a.kind == "link")]
+    pool, tpls = assetlib.reply_pool(db, tid, cfg)  # files / templates the AI may use for this reply (empty while 'AI replies may attach files' is off)
     try:
         research = lead.research
-        out = await ai.write_reply(lead_dict(lead), p, tenant_name, research, _history(db, lead.id), assets=pool)
+        out = await ai.write_reply(lead_dict(lead), p, tenant_name, research, _history(db, lead.id), assets=pool, templates=tpls)
     except ai.AIError as e:
         notify(db, tid, "needs_human", f"{lead.company} replied (AI unavailable)", text[:200], link="inbox", lead_id=lead.id)
         await send_alert(db, tid, "needs_human", f"{lead.company} replied and needs you", [f"{lead.company} wrote on {via}: \"{preview(text)}\"", "The AI could not draft an answer - open the Inbox to reply yourself."])
@@ -566,19 +564,25 @@ async def handle_inbound(db: Session, inst: Instance, number: str, text: str, ch
     reply = (out.get("reply") or "").strip()
     needs_human = bool(out["needs_human"])
     note = (f"NEEDS HUMAN: {out['topic']}" if out["topic"] in ("pricing", "complaint") else "NEEDS HUMAN") if needs_human else ""
+    tpl: dict[str, Any] | None = None
+    files: list[Asset] = []
+    if not needs_human and (pool or tpls):  # the model only proposes ids; the server keeps those it handed out (same workspace) and adds the template's exact text + files
+        tpl, files = assetlib.resolve_reply_extras(db, tid, pool, tpls, out.get("template"), [str(i) for i in (out.get("attach") or []) if isinstance(i, str)])
+        if tpl:
+            reply = media.compose_text(reply, tpl["body"]) or tpl["name"]
     if reply:
         auto = p.auto_reply and not needs_human and not p.dry_run
         d = Draft(tenant_id=tid, lead_id=lead.id, kind="reply", body=reply, incoming=text, status="approved" if auto else "pending", source="ai", needs_human=needs_human, note=note,
                   not_before=utcnow() + timedelta(seconds=random.uniform(15, 45)) if auto else utcnow())
         db.add(d)
         db.flush()
-        if pool and not needs_human:  # the model only proposes ids; the server keeps those on the allow-list (tag match, same workspace)
-            chosen = media.select_for_reply(pool, cfg["replies"]["allowTags"], [str(i) for i in (out.get("attach") or []) if isinstance(i, str)])
-            assetlib.attach(db, d, assetlib.assets_by_ids(db, tid, chosen))
+        if files:
+            assetlib.attach(db, d, files)
         db.commit()
-    notify(db, tid, "needs_human" if needs_human else "reply", f"{lead.company} replied" + (" - needs you" if needs_human else ""), text[:200], link="inbox", lead_id=lead.id)
+    guard = str(out.get("guard") or "")   # the safety filter stopped the AI (an order to the AI, or an answer that leaked / invented a link)
+    notify(db, tid, "needs_human" if needs_human else "reply", f"{lead.company} replied" + (" - needs you" if needs_human else ""), (f"{guard}. " if guard else "") + text[:200], link="inbox", lead_id=lead.id)
     if needs_human:
-        await send_alert(db, tid, "needs_human", f"{lead.company} replied and needs you", [f"{lead.company} wrote on {via}: \"{preview(text)}\"", f"Why: {note.replace('NEEDS HUMAN: ', '') or 'a person should answer this one'}. Open the Inbox to reply."])
+        await send_alert(db, tid, "needs_human", f"{lead.company} replied and needs you", [f"{lead.company} wrote on {via}: \"{preview(text)}\"", f"Why: {guard or note.replace('NEEDS HUMAN: ', '') or 'a person should answer this one'}. Open the Inbox to reply."])
     return {"lead": lead.id, "action": "reply_drafted", "needsHuman": needs_human}
 
 
